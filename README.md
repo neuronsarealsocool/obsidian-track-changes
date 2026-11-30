@@ -2,7 +2,9 @@
 
 ## Offline catch-up and Android recording (0.10.0)
 
-Startup reconciliation catches final synced note contents. The plugin also imports intermediate saved versions and source-date labels from the [standalone Android Note Version Recorder](https://github.com/neuronsarealsocool/note-version-recorder) through Resilio Sync. Imports preserve the accepted comparison baseline, ignore duplicate event IDs across restarts, and reconcile the active snapshot with the current note. See [setup and limitations](OFFLINE-HISTORY.txt).
+Startup reconciliation catches final synced note contents. The plugin also imports intermediate saved versions and source-date labels from the [standalone Android Note Version Recorder](https://github.com/neuronsarealsocool/note-version-recorder) through Resilio Sync. Imported snapshots remain in history without replaying their text through the live deletion display. Event IDs are deduplicated across the whole vault archive, including deleted and recreated filenames. See [setup and limitations](OFFLINE-HISTORY.txt).
+
+Version 0.11.1 repairs stale deletion overlays when older phone entries were replayed after a new note's creation baseline. This appends a corrected display snapshot while preserving the actual Markdown and every prior revision. Ambiguous baseline changes or area restorations are left untouched.
 
 Keep a permanent local revision archive and browse the history of individual changed paragraphs. Old text appears struck through; current text keeps its normal appearance without addition underlines. Deletions are neutral by default, with optional red styling. Hover over changed text to reveal **This area's revisions**. Previous / Next revision preview older and newer text in the same area of the note. Choose Use this revision to keep a displayed version.
 

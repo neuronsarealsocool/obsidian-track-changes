@@ -12,8 +12,9 @@ import {TextRange} from './area-history';
 import {repairAcceptedHistory} from './acceptance-repair';
 import {MobileJournalReader, mobileTime} from './mobile-journal';
 import {styleDeletion} from './deletion-style';
-import type {DeletionMark} from './deletions';
+import {DeletionMark,trackDeletions} from './deletions';
 import {bodyText} from './note-content';
+import {repairMobileOverlay} from './mobile-overlay-repair';
 import type {Events} from 'obsidian';
 
 const VIEW='track-changes-review';
@@ -149,7 +150,29 @@ export default class TrackChanges extends Plugin {
     for(const r of [...this.archive.docs.values()]){if(this.stopped)return;if(!r.deleted&&!this.app.vault.getAbstractFileByPath(r.path))await this.markDeleted(r.path);}
     this.refreshEditors();
   }
-  async catchUp(){await this.importMobile();if(!this.stopped)await this.seed();}
+  async catchUp(){await this.importMobile();if(!this.stopped){await this.seed();await this.repairMobileOverlays();}}
+  private overlayRepair?:Promise<void>;
+  async repairMobileOverlays(){
+    if(this.overlayRepair)return this.overlayRepair;
+    this.overlayRepair=(async()=>{
+      for(const candidate of [...this.archive.docs.values()]){
+        if(this.stopped)return;
+        if(candidate.deleted||!candidate.deletions?.length||candidate.mobileOverlayRepaired||this.isCreating(candidate.path))continue;
+        const file=this.app.vault.getAbstractFileByPath(candidate.path);if(!(file instanceof TFile))continue;
+        await this.flushPath(candidate.path);
+        const old=this.archive.get(candidate.path);if(!old||this.pending.has(candidate.path))continue;
+        const content=this.editorFor(old.path)?.getValue()??await this.app.vault.read(file);
+        const records=await Promise.all((await this.archive.list(old.docId)).reverse().map(name=>this.archive.load(old.docId,name)));
+        const repair=repairMobileOverlay(records.filter(r=>!r.historical),old.content);
+        if(!repair||this.stopped||this.current(old.path)!==content||this.pending.has(old.path)||this.archive.get(old.path)!==old)continue;
+        const deletions=trackDeletions(old.baseline,old.content,content,repair.deletions).marks;
+        const preceding=await this.archive.save(old.path,old.content,'before-mobile-overlay-repair',{expectedRevisionId:old.id});
+        await this.archive.save(old.path,content,'repair-mobile-overlay',{deletions,mobileOverlayRepaired:repair.generationId,expectedRevisionId:preceding.id});
+        this.refreshEditors();this.refreshViews();
+      }
+    })();
+    try{await this.overlayRepair;}finally{this.overlayRepair=undefined;}
+  }
   async importMobile(){
     if(this.mobileImport)return this.mobileImport;
     if(!this.ready||this.stopped||!this.mobileReader||typeof this.app.vault.adapter.exists!=='function')return;
@@ -157,14 +180,14 @@ export default class TrackChanges extends Plugin {
       const records=await this.mobileReader!.readAll();if(this.stopped)return;await this.flushAll();
       let imported=false;
       for(const record of records){
-        if(this.stopped)return;if(!record.path.toLowerCase().endsWith('.md'))continue;
+        if(this.stopped)return;if(!record.path.toLowerCase().endsWith('.md')||this.isCreating(record.path)||await this.archive.hasMobileRecord(record.id))continue;
         let old=this.archive.get(record.path)??[...this.archive.docs.values()].find(r=>r.path===record.path);
         const source={id:record.id,deviceId:record.deviceId,capturedAt:record.capturedAt,modifiedAt:record.modifiedAt,day:record.day,basis:record.basis};
-        if(!old&&record.kind==='edit')old=await this.archive.save(record.path,record.previousContent!,'mobile-baseline',{source:{...source,id:record.id+':before'},label:'Android: version before recorded edit'});
-        const result=await this.archive.save(record.path,record.content,'mobile-'+record.kind,{...(old?{docId:old.docId}:{}),source,label:`Android ${new Date(mobileTime(record)).toLocaleString()} (${record.basis})`});
+        if(!old&&record.kind==='edit')old=await this.archive.save(record.path,record.previousContent!,'mobile-baseline',{historical:true,source:{...source,id:record.id+':before'},label:'Android: version before recorded edit'});
+        const result=await this.archive.save(record.path,record.content,'mobile-'+record.kind,{historical:true,...(old?{docId:old.docId}:{}),source,label:`Android ${new Date(mobileTime(record)).toLocaleString()} (${record.basis})`});
         if(result!==old)imported=true;
       }
-      // A journal can arrive after the note. Never leave an imported old version as the active snapshot.
+      // Reconcile actual synced files separately from the historical journal.
       if(imported&&!this.stopped){await this.seed();this.refreshViews();}
     })();
     try{await this.mobileImport;}finally{this.mobileImport=undefined;}

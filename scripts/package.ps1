@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 $stage = Join-Path $sourceRoot "releases/$version/obsidian-track-changes"
 if (Test-Path -LiteralPath $stage) { throw "Package staging folder already exists: $stage" }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
-foreach ($name in @('src','tests','scripts','.github','package.json','package-lock.json','tsconfig.json','esbuild.config.mjs','README.md','LICENSE','manifest.json','versions.json','main.js','styles.css','.gitignore')) {
+foreach ($name in @('src','tests','scripts','.github','package.json','package-lock.json','tsconfig.json','esbuild.config.mjs','README.md','OFFLINE-HISTORY.txt','LICENSE','manifest.json','versions.json','main.js','styles.css','.gitignore')) {
     $item = Join-Path $sourceRoot $name
     if ($name -eq 'tests') {
         $testDestination = Join-Path $stage 'tests'

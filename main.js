@@ -907,7 +907,10 @@ var Archive = class _Archive {
   active = /* @__PURE__ */ new Map();
   queue = Promise.resolve();
   folders = /* @__PURE__ */ new Map();
-  mobileIds = /* @__PURE__ */ new Map();
+  mobileOwners = /* @__PURE__ */ new Map();
+  mobileIndex;
+  // Historical imports do not advance docs, but must still get unique filenames.
+  clocks = /* @__PURE__ */ new Map();
   static vaultId(vaultPath) {
     return (0, import_node_crypto.createHash)("sha256").update(import_node_path.default.resolve(vaultPath).replaceAll("\\", "/").toLowerCase()).digest("hex").slice(0, 24);
   }
@@ -950,14 +953,19 @@ var Archive = class _Archive {
     this.docs.clear();
     this.active.clear();
     this.folders.clear();
-    this.mobileIds.clear();
+    this.mobileOwners.clear();
+    this.mobileIndex = void 0;
+    this.clocks.clear();
     const errors = [];
     for (const entry of await import_node_fs.promises.readdir(this.root, { withFileTypes: true })) {
       if (!entry.isDirectory() || !archiveDirectoryName(entry.name)) continue;
       const files = sortRevisions(await import_node_fs.promises.readdir(import_node_path.default.join(this.root, entry.name)));
+      let fallback;
       for (const name of files) {
         try {
           const r = await this.readAt(entry.name, name);
+          fallback ??= r;
+          if (r.historical) continue;
           if (this.folders.has(r.docId)) throw Error("Duplicate document archive");
           this.folders.set(r.docId, entry.name);
           this.docs.set(r.docId, r);
@@ -965,6 +973,13 @@ var Archive = class _Archive {
         } catch {
           errors.push(`${entry.name}/${name}`);
         }
+      }
+      if (fallback) {
+        if (!this.docs.has(fallback.docId)) {
+          this.folders.set(fallback.docId, entry.name);
+          this.docs.set(fallback.docId, { ...fallback, deleted: true });
+        }
+        this.clocks.set(fallback.docId, revisionTime(files[0]));
       }
     }
     for (const r of [...this.docs.values()].sort((a, b) => a.id.localeCompare(b.id))) if (!r.deleted) this.active.set(r.path, r.docId);
@@ -975,6 +990,21 @@ var Archive = class _Archive {
     const id = this.active.get(notePath);
     return id ? this.docs.get(id) : void 0;
   }
+  ensureMobileIndex() {
+    return this.mobileIndex ??= (async () => {
+      for (const [docId] of [...this.docs]) for (const name of await this.list(docId)) {
+        const revision = await this.load(docId, name);
+        if (revision.source) this.mobileOwners.set(revision.source.id, docId);
+      }
+    })().catch((error) => {
+      this.mobileIndex = void 0;
+      throw error;
+    });
+  }
+  async hasMobileRecord(id) {
+    await this.ensureMobileIndex();
+    return this.mobileOwners.has(id);
+  }
   directory(docId) {
     if (!documentId.test(docId)) throw Error("Invalid document");
     return import_node_path.default.join(this.root, this.folders.get(docId) ?? docId);
@@ -983,6 +1013,7 @@ var Archive = class _Archive {
     if (revisionTime(name) === void 0 || import_node_path.default.basename(folder) !== folder || !archiveDirectoryName(folder)) throw Error("Invalid revision path");
     const r = JSON.parse((0, import_node_zlib.gunzipSync)(await import_node_fs.promises.readFile(import_node_path.default.join(this.root, folder, name))).toString("utf8"));
     if (r.schema !== 1 || !documentId.test(r.docId) || docId && r.docId !== docId || typeof r.id !== "string" || Number(r.id.split("-")[0]) !== revisionTime(name) || typeof r.content !== "string" || typeof r.baseline !== "string" || typeof r.path !== "string" || !Array.isArray(r.aliases) || typeof r.deleted !== "boolean") throw Error("Invalid revision");
+    if (r.historical !== void 0 && typeof r.historical !== "boolean" || r.mobileOverlayRepaired !== void 0 && typeof r.mobileOverlayRepaired !== "string") throw Error("Invalid import metadata");
     const range = (value, limit = Number.MAX_SAFE_INTEGER) => value && Number.isSafeInteger(value.from) && Number.isSafeInteger(value.to) && value.from >= 0 && value.to >= value.from && value.to <= limit;
     if (r.areaAnchors !== void 0 && (!Array.isArray(r.areaAnchors) || r.areaAnchors.some((area) => !range(area, r.content.length) || typeof area.id !== "string" || typeof area.previousText !== "string"))) throw Error("Invalid area history markers");
     if (r.areaRestore !== void 0) {
@@ -1083,17 +1114,11 @@ var Archive = class _Archive {
   save(notePath, content, kind = "edit", options = {}) {
     return this.serial(async () => {
       const old = options.docId ? this.docs.get(options.docId) : this.get(options.oldPath ?? notePath);
-      if (options.source && old) {
-        let ids = this.mobileIds.get(old.docId);
-        if (!ids) {
-          ids = /* @__PURE__ */ new Set();
-          for (const name of await this.list(old.docId)) {
-            const previous2 = await this.load(old.docId, name);
-            if (previous2.source) ids.add(previous2.source.id);
-          }
-          this.mobileIds.set(old.docId, ids);
-        }
-        if (ids.has(options.source.id)) return old;
+      if (options.expectedRevisionId !== void 0 && old?.id !== options.expectedRevisionId) throw Error("The note history changed. Nothing was replaced.");
+      if (options.source) {
+        await this.ensureMobileIndex();
+        const owner = this.mobileOwners.get(options.source.id);
+        if (owner) return old ?? this.docs.get(owner);
       }
       const baseline = options.baseline ?? old?.baseline ?? content;
       let previous = old?.deletions ?? [];
@@ -1102,12 +1127,12 @@ var Archive = class _Archive {
         previous = previous.filter((mark) => mark.from < before.from || mark.from > before.to);
       }
       const programmatic = !!options.areaRestore || kind === "restore" || kind === "reject";
-      const deletions = options.baseline !== void 0 && options.baseline !== old?.baseline ? [] : options.deletions ?? (old ? trackDeletions(baseline, old.content, content, programmatic && !options.areaRestore ? [] : previous, !programmatic).marks : []);
+      const deletions = options.historical ? [] : options.deletions ?? (options.baseline !== void 0 && options.baseline !== old?.baseline ? [] : old ? trackDeletions(baseline, old.content, content, programmatic && !options.areaRestore ? [] : previous, !programmatic).marks : []);
       if (old && old.content === content && old.baseline === baseline && sameDeletions(old.deletions, deletions) && old.path === notePath && old.deleted === (options.deleted ?? false) && kind === "edit") return old;
       const docId = old?.docId ?? (0, import_node_crypto.randomUUID)();
-      const last = old ? Number(old.id.split("-")[0]) : 0;
+      const last = Math.max(old ? Number(old.id.split("-")[0]) : 0, this.clocks.get(docId) ?? 0);
       const id = `${Math.max(Date.now(), last + 1)}-${(0, import_node_crypto.randomUUID)()}`;
-      let areaAnchors = old?.areaAnchors;
+      let areaAnchors = options.historical ? void 0 : old?.areaAnchors;
       const areaChanges = [];
       if (old && old.content !== content && areaAnchors) areaAnchors = areaAnchors.flatMap((area) => {
         const mapped = mapAreaRange(old.content, content, area);
@@ -1120,7 +1145,8 @@ var Archive = class _Archive {
         const restored = options.areaRestore;
         areaAnchors = [...(areaAnchors ?? []).filter((area) => area.id !== restored.id), { id: restored.id, ...restored.after, previousText: restored.previousText }];
       }
-      const r = { schema: 1, id, docId, time: (/* @__PURE__ */ new Date()).toISOString(), path: notePath, aliases: [.../* @__PURE__ */ new Set([...old?.aliases ?? [], notePath])], kind, content, baseline, deleted: options.deleted ?? false, ...options.source ? { source: options.source } : {}, ...options.label ? { label: options.label } : {}, ...areaAnchors ? { areaAnchors } : {}, ...options.areaRestore ? { areaRestore: options.areaRestore } : {}, ...areaChanges.length ? { areaChanges } : {}, ...deletions.length ? { deletions } : {} };
+      const repaired = options.mobileOverlayRepaired ?? old?.mobileOverlayRepaired;
+      const r = { schema: 1, id, docId, time: (/* @__PURE__ */ new Date()).toISOString(), path: notePath, aliases: [.../* @__PURE__ */ new Set([...old?.aliases ?? [], notePath])], kind, content, baseline, deleted: options.deleted ?? (options.historical && !old ? true : old?.deleted ?? false), ...options.source ? { source: options.source } : {}, ...options.historical ? { historical: true } : {}, ...repaired ? { mobileOverlayRepaired: repaired } : {}, ...options.label ? { label: options.label } : {}, ...areaAnchors ? { areaAnchors } : {}, ...options.areaRestore ? { areaRestore: options.areaRestore } : {}, ...areaChanges.length ? { areaChanges } : {}, ...deletions.length ? { deletions } : {} };
       const folder = this.folders.get(docId) ?? await this.availableFolder(`${dateStamp(Number(id.split("-")[0]))} - ${safeName(notePath.split("/").pop()?.replace(/\.md$/i, "") ?? "Untitled")}`);
       const dir = import_node_path.default.join(this.root, folder);
       await import_node_fs.promises.mkdir(dir, { recursive: true });
@@ -1133,12 +1159,13 @@ var Archive = class _Archive {
         await handle.close();
       }
       await import_node_fs.promises.rename(tmp, destination);
-      if (options.source) {
-        const ids = this.mobileIds.get(docId) ?? /* @__PURE__ */ new Set();
-        ids.add(options.source.id);
-        this.mobileIds.set(docId, ids);
-      }
+      this.clocks.set(docId, Number(id.split("-")[0]));
+      if (options.source) this.mobileOwners.set(options.source.id, docId);
       this.folders.set(docId, folder);
+      if (options.historical) {
+        if (!old || old.historical) this.docs.set(docId, r);
+        return r;
+      }
       if (old) this.active.delete(old.path);
       this.docs.set(docId, r);
       if (!r.deleted) this.active.set(notePath, docId);
@@ -1883,6 +1910,34 @@ var MobileJournalReader = class {
   }
 };
 
+// src/mobile-overlay-repair.ts
+function repairMobileOverlay(records, content) {
+  let start = -1;
+  for (let i = records.length - 1; i >= 0; i--) if (records[i].kind === "creation-baseline" && !records[i].source && !records[i].historical) {
+    start = i;
+    break;
+  }
+  if (start < 0) return;
+  const creation = records[start], latest = records.at(-1);
+  if (latest.content !== content || latest.mobileOverlayRepaired === creation.id) return;
+  const generation = records.slice(start), created = Date.parse(creation.time);
+  if (!generation.some((r) => r.source && !r.historical && mobileTime(r.source) < created)) return;
+  if (generation.some((r) => r.areaAnchors?.length || r.areaRestore || r.baseline !== creation.baseline)) return;
+  let before = creation.content, marks = creation.deletions ?? [], imported = false;
+  for (const revision of generation.slice(1)) {
+    if (revision.source || revision.historical) {
+      imported = true;
+      continue;
+    }
+    const programmatic = revision.kind === "restore" || revision.kind === "reject";
+    marks = imported ? trackDeletions(creation.baseline, before, revision.content, programmatic ? [] : marks, !programmatic).marks : revision.deletions ?? [];
+    before = revision.content;
+  }
+  marks = trackDeletions(creation.baseline, before, content, marks).marks;
+  if (sameDeletions(latest.deletions, marks)) return;
+  return { deletions: marks, generationId: creation.id };
+}
+
 // src/main.ts
 var VIEW = "track-changes-review";
 var handoffKey = Symbol.for("obsidian-track-changes.archive-handoffs");
@@ -2175,7 +2230,39 @@ var TrackChanges = class extends import_obsidian2.Plugin {
   }
   async catchUp() {
     await this.importMobile();
-    if (!this.stopped) await this.seed();
+    if (!this.stopped) {
+      await this.seed();
+      await this.repairMobileOverlays();
+    }
+  }
+  overlayRepair;
+  async repairMobileOverlays() {
+    if (this.overlayRepair) return this.overlayRepair;
+    this.overlayRepair = (async () => {
+      for (const candidate of [...this.archive.docs.values()]) {
+        if (this.stopped) return;
+        if (candidate.deleted || !candidate.deletions?.length || candidate.mobileOverlayRepaired || this.isCreating(candidate.path)) continue;
+        const file = this.app.vault.getAbstractFileByPath(candidate.path);
+        if (!(file instanceof import_obsidian2.TFile)) continue;
+        await this.flushPath(candidate.path);
+        const old = this.archive.get(candidate.path);
+        if (!old || this.pending.has(candidate.path)) continue;
+        const content = this.editorFor(old.path)?.getValue() ?? await this.app.vault.read(file);
+        const records = await Promise.all((await this.archive.list(old.docId)).reverse().map((name) => this.archive.load(old.docId, name)));
+        const repair = repairMobileOverlay(records.filter((r) => !r.historical), old.content);
+        if (!repair || this.stopped || this.current(old.path) !== content || this.pending.has(old.path) || this.archive.get(old.path) !== old) continue;
+        const deletions = trackDeletions(old.baseline, old.content, content, repair.deletions).marks;
+        const preceding = await this.archive.save(old.path, old.content, "before-mobile-overlay-repair", { expectedRevisionId: old.id });
+        await this.archive.save(old.path, content, "repair-mobile-overlay", { deletions, mobileOverlayRepaired: repair.generationId, expectedRevisionId: preceding.id });
+        this.refreshEditors();
+        this.refreshViews();
+      }
+    })();
+    try {
+      await this.overlayRepair;
+    } finally {
+      this.overlayRepair = void 0;
+    }
   }
   async importMobile() {
     if (this.mobileImport) return this.mobileImport;
@@ -2187,11 +2274,11 @@ var TrackChanges = class extends import_obsidian2.Plugin {
       let imported = false;
       for (const record of records) {
         if (this.stopped) return;
-        if (!record.path.toLowerCase().endsWith(".md")) continue;
+        if (!record.path.toLowerCase().endsWith(".md") || this.isCreating(record.path) || await this.archive.hasMobileRecord(record.id)) continue;
         let old = this.archive.get(record.path) ?? [...this.archive.docs.values()].find((r) => r.path === record.path);
         const source = { id: record.id, deviceId: record.deviceId, capturedAt: record.capturedAt, modifiedAt: record.modifiedAt, day: record.day, basis: record.basis };
-        if (!old && record.kind === "edit") old = await this.archive.save(record.path, record.previousContent, "mobile-baseline", { source: { ...source, id: record.id + ":before" }, label: "Android: version before recorded edit" });
-        const result = await this.archive.save(record.path, record.content, "mobile-" + record.kind, { ...old ? { docId: old.docId } : {}, source, label: `Android ${new Date(mobileTime(record)).toLocaleString()} (${record.basis})` });
+        if (!old && record.kind === "edit") old = await this.archive.save(record.path, record.previousContent, "mobile-baseline", { historical: true, source: { ...source, id: record.id + ":before" }, label: "Android: version before recorded edit" });
+        const result = await this.archive.save(record.path, record.content, "mobile-" + record.kind, { historical: true, ...old ? { docId: old.docId } : {}, source, label: `Android ${new Date(mobileTime(record)).toLocaleString()} (${record.basis})` });
         if (result !== old) imported = true;
       }
       if (imported && !this.stopped) {

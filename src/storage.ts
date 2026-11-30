@@ -10,12 +10,14 @@ export interface SavedArea {id:string;from:number;to:number;previousText:string}
 export interface AreaRestore {id:string;before:{from:number;to:number};after:{from:number;to:number};beforeRevisionId:string;previousText:string}
 export type AreaTransition=Omit<AreaRestore,'previousText'>;
 export interface MobileSource {id:string;deviceId:string;capturedAt:string;modifiedAt:number;day:string;basis:string;}
-export interface Revision {schema:1;id:string;docId:string;time:string;path:string;aliases:string[];kind:string;content:string;baseline:string;deleted:boolean;label?:string;source?:MobileSource;areaAnchors?:SavedArea[];areaRestore?:AreaRestore;areaChanges?:AreaTransition[];deletions?:DeletionMark[]}
+export interface Revision {schema:1;id:string;docId:string;time:string;path:string;aliases:string[];kind:string;content:string;baseline:string;deleted:boolean;label?:string;source?:MobileSource;historical?:boolean;mobileOverlayRepaired?:string;areaAnchors?:SavedArea[];areaRestore?:AreaRestore;areaChanges?:AreaTransition[];deletions?:DeletionMark[]}
 export class Archive {
   readonly docs=new Map<string,Revision>(); readonly active=new Map<string,string>();
   private queue:Promise<unknown>=Promise.resolve();
   private folders=new Map<string,string>();
-  private mobileIds=new Map<string,Set<string>>();
+  private mobileOwners=new Map<string,string>();private mobileIndex?:Promise<void>;
+  // Historical imports do not advance docs, but must still get unique filenames.
+  private clocks=new Map<string,number>();
   constructor(public root:string,private vaultIdentity?:{id:string;name:string}){}
   static vaultId(vaultPath:string){return createHash('sha256').update(path.resolve(vaultPath).replaceAll('\\','/').toLowerCase()).digest('hex').slice(0,24);}
   private serial<T>(job:()=>Promise<T>):Promise<T>{const task=this.queue.then(job);this.queue=task.catch(()=>{});return task;}
@@ -34,23 +36,30 @@ export class Archive {
     }
     await fs.mkdir(this.root,{recursive:true});
     if(this.vaultIdentity){try{const metadata=JSON.parse(await fs.readFile(path.join(this.root,'.vault.json'),'utf8'));if(metadata.vaultId!==this.vaultIdentity.id)throw Error('This history folder belongs to a different vault.');}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
-    this.docs.clear();this.active.clear();this.folders.clear();this.mobileIds.clear();
+    this.docs.clear();this.active.clear();this.folders.clear();this.mobileOwners.clear();this.mobileIndex=undefined;this.clocks.clear();
     const errors:string[]=[];
     for(const entry of await fs.readdir(this.root,{withFileTypes:true})){
       if(!entry.isDirectory()||!archiveDirectoryName(entry.name))continue;
       const files=sortRevisions(await fs.readdir(path.join(this.root,entry.name)));
-      for(const name of files){try{const r=await this.readAt(entry.name,name);if(this.folders.has(r.docId))throw Error('Duplicate document archive');this.folders.set(r.docId,entry.name);this.docs.set(r.docId,r);break;}catch{errors.push(`${entry.name}/${name}`);}}
+      let fallback:Revision|undefined;
+      for(const name of files){try{const r=await this.readAt(entry.name,name);fallback??=r;if(r.historical)continue;if(this.folders.has(r.docId))throw Error('Duplicate document archive');this.folders.set(r.docId,entry.name);this.docs.set(r.docId,r);break;}catch{errors.push(`${entry.name}/${name}`);}}
+      if(fallback){if(!this.docs.has(fallback.docId)){this.folders.set(fallback.docId,entry.name);this.docs.set(fallback.docId,{...fallback,deleted:true});}this.clocks.set(fallback.docId,revisionTime(files[0])!);}
     }
     for(const r of [...this.docs.values()].sort((a,b)=>a.id.localeCompare(b.id))) if(!r.deleted)this.active.set(r.path,r.docId);
     if(errors.length) throw new Error(`Unreadable archive revisions (${errors.length}); files preserved. First: ${errors[0]}`);
     await this.readableLayout();
   }
   get(notePath:string){const id=this.active.get(notePath);return id?this.docs.get(id):undefined;}
+  private ensureMobileIndex(){
+    return this.mobileIndex??=(async()=>{for(const [docId] of [...this.docs])for(const name of await this.list(docId)){const revision=await this.load(docId,name);if(revision.source)this.mobileOwners.set(revision.source.id,docId);}})().catch(error=>{this.mobileIndex=undefined;throw error;});
+  }
+  async hasMobileRecord(id:string){await this.ensureMobileIndex();return this.mobileOwners.has(id);}
   directory(docId:string){if(!documentId.test(docId))throw Error('Invalid document');return path.join(this.root,this.folders.get(docId)??docId);}
   private async readAt(folder:string,name:string,docId?:string):Promise<Revision>{
     if(revisionTime(name)===undefined||path.basename(folder)!==folder||!archiveDirectoryName(folder))throw Error('Invalid revision path');
     const r=JSON.parse(gunzipSync(await fs.readFile(path.join(this.root,folder,name))).toString('utf8'));
     if(r.schema!==1||!documentId.test(r.docId)||(docId&&r.docId!==docId)||typeof r.id!=='string'||Number(r.id.split('-')[0])!==revisionTime(name)||typeof r.content!=='string'||typeof r.baseline!=='string'||typeof r.path!=='string'||!Array.isArray(r.aliases)||typeof r.deleted!=='boolean')throw Error('Invalid revision');
+    if((r.historical!==undefined&&typeof r.historical!=='boolean')||(r.mobileOverlayRepaired!==undefined&&typeof r.mobileOverlayRepaired!=='string'))throw Error('Invalid import metadata');
     const range=(value:any,limit=Number.MAX_SAFE_INTEGER)=>value&&Number.isSafeInteger(value.from)&&Number.isSafeInteger(value.to)&&value.from>=0&&value.to>=value.from&&value.to<=limit;
     if(r.areaAnchors!==undefined&&(!Array.isArray(r.areaAnchors)||r.areaAnchors.some((area:any)=>!range(area,r.content.length)||typeof area.id!=='string'||typeof area.previousText!=='string')))throw Error('Invalid area history markers');
     if(r.areaRestore!==undefined){const area=r.areaRestore;if(!range(area.before)||!range(area.after,r.content.length)||typeof area.id!=='string'||typeof area.beforeRevisionId!=='string'||typeof area.previousText!=='string')throw Error('Invalid area restoration');}
@@ -96,24 +105,24 @@ export class Archive {
       if(target!==oldRoot){await fs.rename(oldRoot,target);this.root=target;}
     }
   }
-  save(notePath:string,content:string,kind='edit',options:{baseline?:string;label?:string;docId?:string;deleted?:boolean;oldPath?:string;areaRestore?:AreaRestore;source?:MobileSource;deletions?:DeletionMark[]}={}){
+  save(notePath:string,content:string,kind='edit',options:{baseline?:string;label?:string;docId?:string;deleted?:boolean;oldPath?:string;areaRestore?:AreaRestore;source?:MobileSource;deletions?:DeletionMark[];historical?:boolean;mobileOverlayRepaired?:string;expectedRevisionId?:string}={}){
     return this.serial(async()=>{
       const old=options.docId?this.docs.get(options.docId):this.get(options.oldPath??notePath);
-      if(options.source&&old){
-        let ids=this.mobileIds.get(old.docId);
-        if(!ids){ids=new Set();for(const name of await this.list(old.docId)){const previous=await this.load(old.docId,name);if(previous.source)ids.add(previous.source.id);}this.mobileIds.set(old.docId,ids);}
-        if(ids.has(options.source.id))return old;
+      if(options.expectedRevisionId!==undefined&&old?.id!==options.expectedRevisionId)throw Error('The note history changed. Nothing was replaced.');
+      if(options.source){
+        await this.ensureMobileIndex();const owner=this.mobileOwners.get(options.source.id);
+        if(owner)return old??this.docs.get(owner)!;
       }
       const baseline=options.baseline??old?.baseline??content;
       let previous=old?.deletions??[];
       if(options.areaRestore){const before=options.areaRestore.before;previous=previous.filter(mark=>mark.from<before.from||mark.from>before.to);}
       const programmatic=!!options.areaRestore||kind==='restore'||kind==='reject';
-      const deletions=options.baseline!==undefined&&options.baseline!==old?.baseline?[]:options.deletions??(old?trackDeletions(baseline,old.content,content,programmatic&&!options.areaRestore?[]:previous,!programmatic).marks:[]);
+      const deletions=options.historical?[]:options.deletions??(options.baseline!==undefined&&options.baseline!==old?.baseline?[]:old?trackDeletions(baseline,old.content,content,programmatic&&!options.areaRestore?[]:previous,!programmatic).marks:[]);
       if(old && old.content===content && old.baseline===baseline && sameDeletions(old.deletions,deletions)&&old.path===notePath && old.deleted===(options.deleted??false) && kind==='edit')return old;
       const docId=old?.docId??randomUUID();
-      const last=old?Number(old.id.split('-')[0]):0;
+      const last=Math.max(old?Number(old.id.split('-')[0]):0,this.clocks.get(docId)??0);
       const id=`${Math.max(Date.now(),last+1)}-${randomUUID()}`;
-      let areaAnchors=old?.areaAnchors;
+      let areaAnchors=options.historical?undefined:old?.areaAnchors;
       const areaChanges:AreaTransition[]=[];
       if(old&&old.content!==content&&areaAnchors)areaAnchors=areaAnchors.flatMap(area=>{
         const mapped=mapAreaRange(old.content,content,area);if(!mapped.range)return [];
@@ -125,14 +134,17 @@ export class Archive {
         const restored=options.areaRestore;
         areaAnchors=[...(areaAnchors??[]).filter(area=>area.id!==restored.id),{id:restored.id,...restored.after,previousText:restored.previousText}];
       }
-      const r:Revision={schema:1,id,docId,time:new Date().toISOString(),path:notePath,aliases:[...new Set([...(old?.aliases??[]),notePath])],kind,content,baseline,deleted:options.deleted??false,...(options.source?{source:options.source}:{}),...(options.label?{label:options.label}:{}),...(areaAnchors?{areaAnchors}:{}),...(options.areaRestore?{areaRestore:options.areaRestore}:{}),...(areaChanges.length?{areaChanges}:{}),...(deletions.length?{deletions}:{})};
+      const repaired=options.mobileOverlayRepaired??old?.mobileOverlayRepaired;
+      const r:Revision={schema:1,id,docId,time:new Date().toISOString(),path:notePath,aliases:[...new Set([...(old?.aliases??[]),notePath])],kind,content,baseline,deleted:options.deleted??(options.historical&&!old?true:old?.deleted??false),...(options.source?{source:options.source}:{}),...(options.historical?{historical:true}:{}),...(repaired?{mobileOverlayRepaired:repaired}:{}),...(options.label?{label:options.label}:{}),...(areaAnchors?{areaAnchors}:{}),...(options.areaRestore?{areaRestore:options.areaRestore}:{}),...(areaChanges.length?{areaChanges}:{}),...(deletions.length?{deletions}:{})};
       const folder=this.folders.get(docId)??await this.availableFolder(`${dateStamp(Number(id.split('-')[0]))} - ${safeName(notePath.split('/').pop()?.replace(/\.md$/i,'')??'Untitled')}`);
       const dir=path.join(this.root,folder);await fs.mkdir(dir,{recursive:true});
       const destination=path.join(dir,revisionName(id)),tmp=`${destination}.tmp`;
       const handle=await fs.open(tmp,'wx');try{await handle.writeFile(gzipSync(JSON.stringify(r)));await handle.sync();}finally{await handle.close();}
       await fs.rename(tmp,destination);
-      if(options.source){const ids=this.mobileIds.get(docId)??new Set<string>();ids.add(options.source.id);this.mobileIds.set(docId,ids);}
+      this.clocks.set(docId,Number(id.split('-')[0]));
+      if(options.source)this.mobileOwners.set(options.source.id,docId);
       this.folders.set(docId,folder);
+      if(options.historical){if(!old||old.historical)this.docs.set(docId,r);return r;}
       if(old)this.active.delete(old.path);
       this.docs.set(docId,r);if(!r.deleted)this.active.set(notePath,docId);return r;
     });

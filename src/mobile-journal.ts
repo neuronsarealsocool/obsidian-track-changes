@@ -35,7 +35,7 @@ export function parseMobileRecord(text: string): MobileRecord {
     throw Error('Mobile record date does not match its source timestamp');
   return r as MobileRecord;
 }
-export function mobileTime(r: MobileRecord): number {
+export function mobileTime(r: {basis:string;modifiedAt:number;capturedAt:string}): number {
   return r.basis === 'file-mtime' ? r.modifiedAt : Date.parse(r.capturedAt);
 }
 export class MobileJournalReader {

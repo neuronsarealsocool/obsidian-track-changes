@@ -72,6 +72,32 @@
       const userPath='creation-first-edit-fixture.md';instance.beginCreation({path:userPath,extension:'md'});instance.schedule(userPath,template);instance.prepareUserEdit(userPath,template);instance.schedule(userPath,template+'\n\nReal user text.');await instance.flushAll();
       assert(instance.archive.get(userPath).baseline===template&&instance.archive.get(userPath).content.endsWith('Real user text.'),'The first real user edit is not swallowed into the initial template baseline');
     }finally{templateView?.destroy();instance.app=priorApp;instance.editorFor=priorEditorFor;}
+    const mobilePath='mobile-overlay-fixture.md',mobileText='Template current.',priorMobileApp=instance.app,priorMobileEditor=instance.editorFor;
+    const source={id:'live-stale-mobile',deviceId:'phone',capturedAt:'2026-11-24T00:00:00Z',modifiedAt:Date.parse('2026-11-24T00:00:00Z'),day:'2026-11-24',basis:'file-mtime'};
+    await instance.capture(mobilePath,mobileText,'creation-baseline');
+    await instance.archive.save(mobilePath,'zzzzzzzzzzzzzzzz','mobile-edit',{source});
+    await instance.archive.save(mobilePath,mobileText,'mobile-edit',{source:{...source,id:'live-stale-final'}});
+    let mobileView=new View({state:State.create({doc:mobileText,extensions:[editorInfoField.init(()=>({file:{path:mobilePath}})),instance.extension()]}),parent:mount});
+    try{
+      assert(mount.querySelector('.tc-deletion')?.textContent.includes('zzzz'),'The legacy mobile replay bug is reproduced in a disposable editor');
+      const doc=instance.archive.get(mobilePath),oldNames=await instance.archive.list(doc.docId),sample=app.vault.getMarkdownFiles()[0],fake=Object.create(Object.getPrototypeOf(sample));fake.path=mobilePath;
+      instance.app={...priorMobileApp,vault:{getAbstractFileByPath:notePath=>notePath===mobilePath?fake:null,read:async()=>mobileText}};
+      instance.editorFor=notePath=>notePath===mobilePath?{getValue:()=>mobileView.state.doc.toString()}:priorMobileEditor(notePath);
+      // Keep an unsaved editor ahead of the disk/imported snapshot during migration.
+      const editorText=mobileText+'!';mobileView.dispatch({changes:{from:mobileView.state.doc.length,insert:'!'}});await instance.flushAll();
+      await instance.archive.save(mobilePath,mobileText,'mobile-edit',{source:{...source,id:'live-stale-ahead'}});
+      const namesBeforeRepair=await instance.archive.list(doc.docId);
+      await instance.repairMobileOverlays();mobileView.dispatch({});
+      assert(!mount.querySelector('.tc-deletion')&&mobileView.state.doc.toString()===editorText&&instance.archive.get(mobilePath).content===editorText,'The migration removes stale mobile deletion widgets while preserving an unsaved editor ahead of the imported snapshot');
+      const repairedNames=await instance.archive.list(doc.docId);
+      assert(repairedNames.length===namesBeforeRepair.length+2&&oldNames.every(name=>repairedNames.includes(name)),'Repair appends before/after snapshots and retains every original revision');
+      await instance.repairMobileOverlays();assert((await instance.archive.list(doc.docId)).length===repairedNames.length,'Repeating the mobile overlay migration is harmless');
+      const current=instance.archive.get(mobilePath);
+      await instance.archive.save(mobilePath,'Unrelated earlier phone writing','mobile-edit',{historical:true,source:{...source,id:'live-late-history'}});mobileView.dispatch({});
+      assert(instance.archive.get(mobilePath)===current&&!mount.querySelector('.tc-deletion'),'Later historical imports never add old phone text to the live note display');
+      const reopenedMobile=new instance.archive.constructor(instance.archive.root);await reopenedMobile.init();
+      assert(reopenedMobile.get(mobilePath).id===current.id,'Historical imports do not become the active note after archive restart');
+    }finally{mobileView.destroy();instance.app=priorMobileApp;instance.editorFor=priorMobileEditor;}
     const deletionBase='An original sentence.',withLaterWords='An original sentence with extra words.';
     await instance.capture('later-deletion-fixture.md',deletionBase);await instance.capture('later-deletion-fixture.md',withLaterWords);
     await instance.setRedDeletions(true);

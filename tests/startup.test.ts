@@ -4,6 +4,8 @@ import {createRequire} from 'node:module';
 import {runInNewContext} from 'node:vm';
 import path from 'node:path';
 import {buildSync} from 'esbuild';
+import {promises as fs} from 'node:fs';
+import {Archive} from '../src/storage';
 
 function fixture(){
   const commands=new Map<string,any>();let saved:any={};
@@ -79,4 +81,21 @@ test('startup lets a newly created unarchived note finish its initial template b
   const f=fixture();await f.start();f.instance.ready=true;
   f.instance.app.vault.getMarkdownFiles=()=>[{path:'new-template.md',extension:'md',stat:{ctime:Date.now()}}];
   await f.instance.seed();assert.equal(f.instance.isCreating('new-template.md'),true);
+});
+
+test('mobile importer defers templates and archives old phone versions without replaying live deletions',async()=>{
+  const root=await fs.mkdtemp(path.resolve('tests/.runtime/mobile-import-'));
+  try{
+    const f=fixture(),p=f.instance;await f.start();p.archive=new Archive(root);await p.archive.init();p.ready=true;
+    p.app.vault.adapter.exists=async()=>true;p.seed=async()=>{};
+    const current=await p.archive.save('template.md','Current template','creation-baseline');
+    const record={schema:1,id:'phone-event',deviceId:'phone',path:'template.md',kind:'edit',content:'Old unrelated writing',previousContent:'Even older writing',capturedAt:'2026-11-24T00:00:00Z',modifiedAt:Date.parse('2026-11-24T00:00:00Z'),day:'2026-11-24',offsetMinutes:0,basis:'file-mtime'};
+    p.mobileReader={readAll:async()=>[record]};p.creations.set(record.path,{});
+    await p.importMobile();assert.equal((await p.archive.list(current.docId)).length,1);
+    p.creations.delete(record.path);await p.importMobile();
+    assert.equal(p.archive.get(record.path),current);assert.equal((await p.archive.list(current.docId)).length,2);
+    const imported=await p.archive.load(current.docId,(await p.archive.list(current.docId))[0]);
+    assert.equal(imported.historical,true);assert.equal(imported.content,record.content);assert.equal(imported.deletions,undefined);
+    await p.importMobile();assert.equal((await p.archive.list(current.docId)).length,2);
+  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
