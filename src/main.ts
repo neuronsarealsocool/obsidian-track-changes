@@ -13,6 +13,8 @@ import {repairAcceptedHistory} from './acceptance-repair';
 import {MobileJournalReader, mobileTime} from './mobile-journal';
 import {styleDeletion} from './deletion-style';
 import type {DeletionMark} from './deletions';
+import {bodyText} from './note-content';
+import type {Events} from 'obsidian';
 
 const VIEW='track-changes-review';
 // Obsidian does not await unload hooks. Share the final flush promise across
@@ -25,6 +27,7 @@ export default class TrackChanges extends Plugin {
   settings:Settings={archiveDirectory:path.join(os.homedir(),'Obsidian Track Changes History'),highlights:true,redDeletions:false,saveDelayMs:800};
   archive!:Archive; ready=false; pending=new Map<string,Pending>();lastError='';private lastNotice=0;private stopped=false;
   reviewMutation?:{path:string;range?:TextRange};
+  private creations=new Map<string,{file:TFile;started:number;timer?:number;content?:string;frozen?:string}>();
   private startupTimer?:number;private startup?:Promise<void>;
   private changingDirectory=false;
   private mobileReader?:MobileJournalReader;private mobileImport?:Promise<void>;
@@ -52,7 +55,10 @@ export default class TrackChanges extends Plugin {
   private async startTracking(status:HTMLElement){
     try{await handoffs.get(this.archive.root);handoffs.delete(this.archive.root);await this.archive.init();if(this.stopped)return;if(this.settings.archiveSubfolder!==path.basename(this.archive.root))await this.updateSettings({archiveSubfolder:path.basename(this.archive.root)});this.ready=true;}catch(error){this.report(error);status.setText('Track Changes: archive error');return;}
     this.registerEvent(this.app.vault.on('modify',file=>{if(file instanceof TFile&&file.extension==='md')void this.captureDisk(file);}));
-    this.registerEvent(this.app.vault.on('create',file=>{if(file instanceof TFile&&file.extension==='md')void this.captureDisk(file);}));
+    this.registerEvent(this.app.vault.on('create',file=>{if(file instanceof TFile&&file.extension==='md')this.beginCreation(file);}));
+    const templateEvents=this.app.workspace as unknown as Events;
+    this.registerEvent(templateEvents.on('templater:new-note-from-template',(payload:unknown)=>{const event=payload as {file?:TFile;content?:string}|undefined;if(event?.file&&this.isCreating(event.file.path))void this.finishCreation(event.file.path,event.content).catch(e=>this.report(e));}));
+    this.registerEvent(templateEvents.on('templater:all-templates-executed',()=>{for(const notePath of this.creations.keys())if(!this.templaterPending(notePath))this.armCreation(notePath);}));
     this.registerEvent(this.app.workspace.on('file-open',file=>{if(file?.extension==='md')void this.captureDisk(file);this.refreshViews();}));
     this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{
       if(file instanceof TFile){if(file.extension==='md')void this.rename(file,oldPath);}
@@ -81,14 +87,32 @@ export default class TrackChanges extends Plugin {
     try{const notePath=file.path,content=await this.app.vault.read(file);if(this.stopped||file.path!==notePath)return;
       // An open editor can be ahead of the on-disk save event.
       const editor=this.editorFor(notePath);const live=editor?.getValue();
+      if(this.isCreating(notePath)){this.deferCreation(notePath,live??content);return;}
       if(live!==undefined&&live!==content){this.schedule(notePath,live);return;}
       await this.capture(notePath,content);
     }catch(e){this.report(e);}
   }
-  schedule(notePath:string,content:string,deletions?:DeletionMark[]){if(!this.ready)return;const old=this.pending.get(notePath);this.pending.set(notePath,{content,first:old?.first??Date.now(),last:Date.now(),deletions:deletions??(old?.content===content?old.deletions:undefined)});}
+  schedule(notePath:string,content:string,deletions?:DeletionMark[]){if(!this.ready)return;if(this.isCreating(notePath)){this.deferCreation(notePath,content);return;}const old=this.pending.get(notePath);this.pending.set(notePath,{content,first:old?.first??Date.now(),last:Date.now(),deletions:deletions??(old?.content===content?old.deletions:undefined)});}
   async flushPath(notePath:string){const item=this.pending.get(notePath);if(!item)return;this.pending.delete(notePath);try{await this.capture(notePath,item.content,'edit',item.deletions!==undefined?{deletions:item.deletions}:{});}catch{if(!this.pending.has(notePath))this.pending.set(notePath,item);}}
   async flushDue(){const now=Date.now();for(const [p,item] of this.pending)if(now-item.last>=this.settings.saveDelayMs||now-item.first>=5000)await this.flushPath(p);}
   async flushAll(){for(const p of [...this.pending.keys()])await this.flushPath(p);await this.archive.idle();}
+  isCreating(notePath:string){return this.creations.has(notePath);}
+  beginCreation(file:TFile){this.creations.set(file.path,{file,started:Date.now()});this.armCreation(file.path);}
+  private templaterPending(notePath:string){return !!(this.app as App&{plugins?:{plugins?:Record<string,{templater?:{files_with_pending_templates?:Set<string>}}>}}).plugins?.plugins?.['templater-obsidian']?.templater?.files_with_pending_templates?.has(notePath);}
+  private deferCreation(notePath:string,content:string){const entry=this.creations.get(notePath);if(entry){entry.content=content;this.armCreation(notePath);}}
+  private armCreation(notePath:string){
+    const entry=this.creations.get(notePath);if(!entry)return;window.clearTimeout(entry.timer);
+    const delay=this.templaterPending(notePath)?300:Math.min(1000,Math.max(0,entry.started+5000-Date.now()));
+    entry.timer=window.setTimeout(()=>{if(this.stopped)return;if(this.templaterPending(notePath)){this.armCreation(notePath);return;}void this.finishCreation(notePath).catch(e=>this.report(e));},delay);
+  }
+  async finishCreation(notePath:string,initialText?:string){
+    const entry=this.creations.get(notePath);if(!entry)return;window.clearTimeout(entry.timer);this.creations.delete(notePath);
+    try{
+      const content=initialText??entry.frozen??this.editorFor(notePath)?.getValue()??entry.content??await this.app.vault.read(entry.file);entry.frozen=content;
+      await this.capture(notePath,content,'creation-baseline',{baseline:content,deletions:[]});
+    }catch(error){entry.started=Date.now();this.creations.set(notePath,entry);if(!this.stopped)this.armCreation(notePath);throw error;}
+  }
+  prepareUserEdit(notePath:string,before:string){if(this.isCreating(notePath))void this.finishCreation(notePath,before).catch(e=>this.report(e));}
   private updateSettings(patch:Partial<Settings>){
     const task=this.settingsQueue.then(async()=>{const settings={...this.settings,...patch};await this.saveData(settings);this.settings=settings;});
     this.settingsQueue=task.catch(()=>{});return task;
@@ -116,6 +140,8 @@ export default class TrackChanges extends Plugin {
   async seed(){
     for(const file of this.app.vault.getMarkdownFiles()){
       if(this.stopped)return;
+      if(this.isCreating(file.path))continue;
+      if(!this.archive.get(file.path)&&(this.templaterPending(file.path)||Date.now()-(file.stat?.ctime??0)<5000)){this.beginCreation(file);continue;}
       if(!this.archive.get(file.path))await this.captureDisk(file);
       else {const content=await this.app.vault.read(file);if(this.stopped)return;if(content!==this.archive.get(file.path)?.content)await this.captureDisk(file);}
     }
@@ -143,9 +169,9 @@ export default class TrackChanges extends Plugin {
     })();
     try{await this.mobileImport;}finally{this.mobileImport=undefined;}
   }
-  async renamePath(oldPath:string,newPath:string){try{await this.flushPath(oldPath);const old=this.archive.get(oldPath);if(old)await this.capture(newPath,old.content,'rename',{docId:old.docId,oldPath});}catch(e){this.report(e);}}
+  async renamePath(oldPath:string,newPath:string){try{const creation=this.creations.get(oldPath);if(creation){window.clearTimeout(creation.timer);this.creations.delete(oldPath);this.creations.set(newPath,creation);this.armCreation(newPath);return;}await this.flushPath(oldPath);const old=this.archive.get(oldPath);if(old)await this.capture(newPath,old.content,'rename',{docId:old.docId,oldPath});}catch(e){this.report(e);}}
   async rename(file:TFile,oldPath:string){await this.renamePath(oldPath,file.path);await this.captureDisk(file);}
-  async markDeleted(notePath:string){try{await this.flushPath(notePath);const old=this.archive.get(notePath);if(old)await this.capture(notePath,old.content,'delete',{docId:old.docId,deleted:true});}catch(e){this.report(e);}}
+  async markDeleted(notePath:string){try{const creation=this.creations.get(notePath);if(creation){window.clearTimeout(creation.timer);this.creations.delete(notePath);if(creation.content!==undefined)await this.capture(notePath,creation.content,'creation-baseline',{baseline:creation.content});}await this.flushPath(notePath);const old=this.archive.get(notePath);if(old)await this.capture(notePath,old.content,'delete',{docId:old.docId,deleted:true});}catch(e){this.report(e);}}
   editorFor(notePath:string){return this.app.workspace.getLeavesOfType('markdown').map(l=>l.view as MarkdownView).find(v=>v.file?.path===notePath)?.editor;}
   current(notePath:string){return this.editorFor(notePath)?.getValue()??this.pending.get(notePath)?.content??this.archive.get(notePath)?.content??'';}
   refreshViews(){for(const leaf of this.app.workspace.getLeavesOfType(VIEW)){const view=leaf.view as unknown as {requestRefresh?:()=>void};if(typeof view.requestRefresh==='function')view.requestRefresh();}}
@@ -198,7 +224,7 @@ export default class TrackChanges extends Plugin {
     const name=`${basename} (recovered ${new Date().toISOString().replace(/[:.]/g,'-')}).md`;
     const file=await this.app.vault.create(name,revision.content);await this.capture(file.path,revision.content,'recovered-copy');await this.app.workspace.getLeaf(false).openFile(file);new Notice('Recovered as a new note. Original note preserved.');
   }
-  onunload(){this.stopped=true;window.clearTimeout(this.startupTimer);if(this.archive){const finished=(this.startup??Promise.resolve()).then(()=>this.flushAll()).catch(e=>this.report(e));handoffs.set(this.archive.root,finished);}}
+  onunload(){this.stopped=true;window.clearTimeout(this.startupTimer);for(const entry of this.creations.values())window.clearTimeout(entry.timer);if(this.archive){const finished=(this.startup??Promise.resolve()).then(async()=>{for(const notePath of [...this.creations.keys()])await this.finishCreation(notePath);await this.flushAll();}).catch(e=>this.report(e));handoffs.set(this.archive.root,finished);}}
 }
 
 function button(parent:HTMLElement,text:string,action:()=>unknown,primary=false){const b=parent.createEl('button',{text,cls:primary?'mod-cta':''});b.addEventListener('click',()=>{b.disabled=true;Promise.resolve().then(action).catch(e=>new Notice(String(e),9000)).finally(()=>b.disabled=false);});return b;}
@@ -265,7 +291,7 @@ class ReviewView extends ItemView {
     const index=names.indexOf(name),previous=names[index+1]?await p.archive.load(r.docId,names[index+1]):undefined;
     if(this.selectionName!==name)return;
     root.createEl('p',{text:previous?'Changes from the preceding saved revision:':'First saved version:',cls:'tc-caption'});
-    showDiff(root,previous?.content??'',r.content,p.settings.redDeletions);
+    showDiff(root,bodyText(previous?.content??''),bodyText(r.content),p.settings.redDeletions);
   }
 }
 class NameModal extends Modal {

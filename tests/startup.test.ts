@@ -74,3 +74,9 @@ test('concurrent appearance and folder settings updates preserve both values',as
   await Promise.all([f.instance.setRedDeletions(true),f.instance.updateSettings({archiveDirectory:'D:\\History'})]);
   assert.equal(f.saved().redDeletions,true);assert.equal(f.saved().archiveDirectory,'D:\\History');
 });
+
+test('startup lets a newly created unarchived note finish its initial template before seeding',async()=>{
+  const f=fixture();await f.start();f.instance.ready=true;
+  f.instance.app.vault.getMarkdownFiles=()=>[{path:'new-template.md',extension:'md',stat:{ctime:Date.now()}}];
+  await f.instance.seed();assert.equal(f.instance.isCreating('new-template.md'),true);
+});

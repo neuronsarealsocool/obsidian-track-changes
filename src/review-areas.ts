@@ -3,6 +3,7 @@ import {Change,acceptOne,changes} from './changes';
 import {Paragraph,paragraphs} from './paragraphs';
 import type {SavedArea} from './storage';
 import type {DeletionMark} from './deletions';
+import {bodyParagraphs,bodyStart} from './note-content';
 
 export interface ReviewArea extends Change {anchor:number;paragraphFrom?:number;paragraphTo?:number;oldParagraphFrom?:number;oldParagraphTo?:number;historyId?:string;deletedTextOrigin?:string;operation?:'body'|'separator'|'insert'|'delete'}
 interface Pending {area:ReviewArea;kind:'body'|'separator'|'insert'|'delete';paragraph?:number}
@@ -11,7 +12,7 @@ interface Pending {area:ReviewArea;kind:'body'|'separator'|'insert'|'delete';par
 export function historyReviewAreas(base:string,current:string,saved:SavedArea[]=[]):ReviewArea[]{
   let areas=reviewAreas(base,current);
   for(const anchor of saved){
-    if(anchor.from<0||anchor.to<anchor.from||anchor.to>current.length)continue;
+    if(anchor.from<bodyStart(current)||anchor.to<anchor.from||anchor.to>current.length)continue;
     areas=areas.filter(area=>{
       if(area.historyId)return true;
       const range={from:area.paragraphFrom??area.from,to:area.paragraphTo??area.to};
@@ -23,8 +24,9 @@ export function historyReviewAreas(base:string,current:string,saved:SavedArea[]=
 }
 
 export function deletionReviewAreas(base:string,current:string,saved:SavedArea[]|undefined,marks:DeletionMark[]){
-  const areas=historyReviewAreas(base,current,saved),blocks=paragraphs(current),tracked:{mark:DeletionMark;area:ReviewArea}[]=[];
+  const areas=historyReviewAreas(base,current,saved),blocks=bodyParagraphs(current),tracked:{mark:DeletionMark;area:ReviewArea}[]=[];
   for(const mark of marks){
+    if(mark.from<bodyStart(current))continue;
     let area=areas.find(a=>mark.block?a.from===mark.from&&a.to===mark.from&&a.removed===mark.text:a.paragraphFrom!==undefined&&a.paragraphFrom<=mark.from&&a.paragraphTo!>=mark.from);
     if(!area){
       const paragraph=mark.block?undefined:blocks.find(p=>p.from<=mark.from&&mark.from<=p.bodyTo);
@@ -40,6 +42,12 @@ export function deletionReviewAreas(base:string,current:string,saved:SavedArea[]
 
 /** Align paragraphs first. Word diffs cannot cross current paragraph bodies. */
 export function reviewAreas(base:string,current:string):ReviewArea[]{
+  const oldStart=bodyStart(base),start=bodyStart(current);
+  return reviewBodyAreas(base.slice(oldStart),current.slice(start)).map(area=>({...area,from:area.from+start,to:area.to+start,oldFrom:area.oldFrom+oldStart,oldTo:area.oldTo+oldStart,anchor:area.anchor+start,
+    ...(area.paragraphFrom!==undefined?{paragraphFrom:area.paragraphFrom+start,paragraphTo:area.paragraphTo!+start}:{}),
+    ...(area.oldParagraphFrom!==undefined?{oldParagraphFrom:area.oldParagraphFrom+oldStart,oldParagraphTo:area.oldParagraphTo!+oldStart}:{})}));
+}
+function reviewBodyAreas(base:string,current:string):ReviewArea[]{
   const old=paragraphs(base),now=paragraphs(current),pending:Pending[]=[];
   const currentMeta=(p:Paragraph)=>({paragraphFrom:p.from,paragraphTo:p.bodyTo});
   function paired(a:Paragraph,b:Paragraph,index:number){

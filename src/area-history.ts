@@ -2,6 +2,7 @@ import {changes} from './changes';
 import {ReviewArea} from './review-areas';
 import type {Revision,AreaTransition} from './storage';
 import {paragraphs} from './paragraphs';
+import {bodyStart} from './note-content';
 
 export interface TextRange {from:number;to:number}
 export interface AreaOrigin {document:string;range:TextRange}
@@ -27,6 +28,12 @@ export function areaRange(text:string,area:ReviewArea):TextRange{
  * A change crossing the boundary cannot be separated safely and stops browsing. */
 export function mapAreaRange(newer:string,older:string,range:TextRange):{range?:TextRange;reason?:string}{
   if(range.from<0||range.to<range.from||range.to>newer.length)throw Error('Invalid area range');
+  const start=bodyStart(newer),oldStart=bodyStart(older);
+  if(range.from<start)return {reason:'Frontmatter is excluded from area revisions.'};
+  const result=mapBodyRange(newer.slice(start),older.slice(oldStart),{from:range.from-start,to:range.to-start});
+  return result.range?{range:{from:result.range.from+oldStart,to:result.range.to+oldStart}}:result;
+}
+function mapBodyRange(newer:string,older:string,range:TextRange):{range?:TextRange;reason?:string}{
   const edits=changes(newer,older,true);
   for(const c of edits){
     const crossesStart=c.oldFrom<range.from&&c.oldTo>range.from&&newer.slice(c.oldFrom,range.from).trim()!=='';
@@ -98,7 +105,7 @@ export class AreaHistory {
       const revision=await this.source.load(this.docId,this.names[this.cursor]);this.cursor++;
       if(!keepReading())return this.selected;
       if(this.deletedTextOrigin){
-        const from=revision.content.indexOf(this.deletedTextOrigin);
+        const start=bodyStart(revision.content),from=revision.content.indexOf(this.deletedTextOrigin,start);
         if(from<0)continue;
         if(from!==revision.content.lastIndexOf(this.deletedTextOrigin)){this.finished=true;this.stopReason='Repeated text makes this deleted area ambiguous. Use full-note history to compare it.';return this.selected;}
         this.document=revision.content;this.range={from,to:from+this.deletedTextOrigin.length};this.deletedTextOrigin=undefined;
@@ -117,7 +124,7 @@ export class AreaHistory {
       const mapped=restoration?{range:restoration.before}:mapAreaRange(this.deletionOrigin?.document??this.document,revision.content,this.deletionOrigin?.range??this.range);
       this.restored=undefined;
       if(!mapped.range){this.finished=true;this.stopReason=mapped.reason!;return this.selected;}
-      if(mapped.range.to>revision.content.length){this.finished=true;this.stopReason='The saved restoration boundary is invalid. Use full-note history to compare it.';return this.selected;}
+      if(mapped.range.from<bodyStart(revision.content)||mapped.range.to>revision.content.length){this.finished=true;this.stopReason='The saved restoration boundary is invalid. Use full-note history to compare it.';return this.selected;}
       if(this.deletionOrigin&&mapped.range.from===mapped.range.to)continue;
       this.deletionOrigin=undefined;
       this.document=revision.content;this.range=mapped.range;

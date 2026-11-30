@@ -7,6 +7,7 @@ import type {SavedArea} from './storage';
 import {AreaHistory,AreaHistorySource,areaRange,mapAreaRange,TextRange} from './area-history';
 import {styleDeletion} from './deletion-style';
 import {DeletionMark,sameDeletions,trackDeletions} from './deletions';
+import {bodyText} from './note-content';
 
 interface ReviewHost {
   settings:{highlights:boolean;redDeletions?:boolean};
@@ -14,6 +15,8 @@ interface ReviewHost {
   capture:(path:string,text:string,kind?:string)=>Promise<unknown>;
   schedule:(path:string,text:string,deletions?:DeletionMark[])=>void;
   reviewMutation?:{path:string;range?:TextRange};
+  isCreating?:(path:string)=>boolean;
+  prepareUserEdit?:(path:string,before:string)=>void;
   restoreAreaVersion:(path:string,expected:string,base:string,range:TextRange,text:string)=>Promise<void>;
 }
 interface InPlacePreview {path:string;base:string;original:string;index:number;range:TextRange;text:string}
@@ -119,7 +122,7 @@ export function reviewExtension(host:ReviewHost){
     const deletions=liveDeletions??(previous&&previous.text===text&&previous.path===path&&previous.docId===record?.docId&&previous.base===base&&previous.recordedDeletions===recordedDeletions?previous.deletions:record&&record.content!==text?trackDeletions(base??record.content,record.content,text,recordedDeletions).marks:recordedDeletions??[]);
     const unchanged=previous&&previous.text===text&&previous.base===base&&previous.path===path&&previous.docId===record?.docId&&previous.enabled===enabled&&previous.red===red&&previous.saved===saved&&sameDeletions(previous.deletions,deletions);
     const currentSaved=record&&record.content!==text?saved?.flatMap(area=>{const mapped=mapAreaRange(record.content,text,area);if(!mapped.range)return [];if(area.from===area.to)mapped.range.to=mapped.range.from;return [{...area,...mapped.range}];}):saved;
-    const review=enabled&&base!==undefined&&text.length+base.length<=150000?deletionReviewAreas(base,text,currentSaved,deletions):{areas:[],tracked:[]};
+    const review=enabled&&base!==undefined&&bodyText(text).length+bodyText(base).length<=150000?deletionReviewAreas(base,text,currentSaved,deletions):{areas:[],tracked:[]};
     const areas=unchanged?previous.areas:review.areas;
     const raw=unchanged?previous.raw:areas.flatMap((area,areaIndex)=>changes(area.removed,area.added,true).map(c=>({...c,from:c.from+area.from,to:c.to+area.from,oldFrom:c.oldFrom+area.oldFrom,oldTo:c.oldTo+area.oldFrom,areaIndex})));
     const requestedArea=requested===null?undefined:previous?.areas[requested];
@@ -201,17 +204,19 @@ export function reviewExtension(host:ReviewHost){
     private exit=()=>this.hide();
     private keydown=(event:KeyboardEvent)=>{
       const state=this.view.state.field(field);
+      if(event.isTrusted&&!state.preview&&state.path&&((event.key.length===1&&!event.ctrlKey&&!event.metaKey&&!event.altKey)||['Backspace','Delete','Enter'].includes(event.key)))host.prepareUserEdit?.(state.path,state.text);
       if(event.key==='Escape'&&state.hovered!==null){event.preventDefault();event.stopPropagation();this.cancel();this.show(null);return;}
       if(state.preview&&((event.key.length===1&&!event.ctrlKey&&!event.metaKey&&!event.altKey)||['Backspace','Delete','Enter','Tab'].includes(event.key))&&!(event.target as Element)?.closest?.('button'))this.edit(event);
     };
-    private edit=(event:Event)=>{if(this.view.state.field(field).preview){event.preventDefault();event.stopPropagation();this.cancel();this.show(null);}};
+    private edit=(event:Event)=>{const state=this.view.state.field(field);if(state.preview){event.preventDefault();event.stopPropagation();this.cancel();this.show(null);}else if(event.isTrusted&&state.path)host.prepareUserEdit?.(state.path,state.text);};
     destroy(){this.cancel();this.view.dom.removeEventListener('pointerover',this.enter);this.view.dom.removeEventListener('pointermove',this.enter);this.view.dom.removeEventListener('pointerout',this.leave);this.view.dom.removeEventListener('pointerleave',this.exit);this.view.dom.removeEventListener('keydown',this.keydown,true);this.view.dom.removeEventListener('beforeinput',this.edit,true);this.view.dom.removeEventListener('paste',this.edit,true);this.view.dom.removeEventListener('cut',this.edit,true);this.view.dom.removeEventListener('drop',this.edit,true);}
     update(update:ViewUpdate){
       const file=update.state.field(editorInfoField,false)?.file;
       if(update.docChanged&&file){
-        if(!host.archive.get(file.path))void host.capture(file.path,update.startState.doc.toString()).catch(()=>{});
+        const creating=host.isCreating?.(file.path);
+        if(!creating&&!host.archive.get(file.path))void host.capture(file.path,update.startState.doc.toString()).catch(()=>{});
         const review=update.state.field(field);
-        if(review.capturedDeletion)void host.capture(file.path,update.startState.doc.toString(),'before-deletion').catch(()=>{});
+        if(!creating&&review.capturedDeletion)void host.capture(file.path,update.startState.doc.toString(),'before-deletion').catch(()=>{});
         host.schedule(file.path,update.state.doc.toString(),review.deletions);
       }
     }

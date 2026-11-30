@@ -13,6 +13,8 @@ Keep a permanent local revision archive and browse the history of individual cha
 - Struck-through old text marks a changed area, with optional red styling toggled from the command palette. No Accept / Reject workflow.
 - Preview historical text in place while the current saved text remains intact. Cancel, Escape, moving away, or returning to the current revision restores the current display. Use this revision applies only that area and saves the preceding note first.
 - Separate revision areas for separate paragraphs, including multi-paragraph pastes and deletions.
+- Frontmatter is excluded from change markers, deletion tracking, area revision previews, and sidebar comparisons. Full snapshots still retain it for recovery.
+- Initial template text becomes a new note's starting version. Automatic creation changes settle before tracking starts; the first real user edit ends initialization immediately. Templater creation tasks are allowed to finish first.
 - Revision sidebar with full-note comparisons, named checkpoints, restoration, and recovery as a copy.
 - Automatic snapshots after 800 ms of inactivity, or at most 5 seconds during continuous typing; disk save events also capture changes.
 - Persistent, compressed, full-text revisions with no automatic expiration, revision-count limit, or archive-size limit.
@@ -38,6 +40,10 @@ For a manual installation, create `.obsidian/plugins/track-changes/` inside your
 6. Select **Browse all notes** to find a deleted note and recover a copy.
 
 Revision markers are editor decorations: they are never inserted into your Markdown or included in copies of its text. Reading view and published notes show the actual document text. Toggle **Inline revision markers and history boxes** in settings to hide or show both.
+
+YAML frontmatter at the beginning of the note is ignored by the review display, including property additions, changes, and deletions. Metadata-only snapshots are skipped while browsing a paragraph's revisions. The complete original Markdown, including frontmatter, remains in recovery snapshots.
+
+For newly created notes, text already supplied by a template is the starting comparison rather than a pending insertion. The plugin waits briefly for automatic creation updates, supports Templater's completion events, and freezes the starting text before the first user typing, deletion, paste, or drop. Subsequent body edits are tracked normally. Existing notes and accepted comparison versions are not reset.
 
 Run **Track Changes: Toggle red for deletions** from the command palette to switch struck-through text between neutral and red styling. The **Red deletions** switch in plugin settings controls the same saved preference. Current text remains uncolored. The option also applies to in-place historical previews and full-note comparisons.
 

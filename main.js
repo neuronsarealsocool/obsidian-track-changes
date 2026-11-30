@@ -592,6 +592,34 @@ function paragraphs(text) {
   return result;
 }
 
+// src/note-content.ts
+function bodyStart(text) {
+  const opening = /^\uFEFF?---[\t ]*(?:\r?\n|$)/.exec(text);
+  if (!opening) return 0;
+  const closing = /^(?:---|\.\.\.)[\t ]*(?:\r?\n|$)/gm;
+  closing.lastIndex = opening[0].length;
+  const match = closing.exec(text);
+  if (!match) {
+    const first = text.slice(opening[0].length).split(/\r?\n/).find((line) => line.trim() && !line.trimStart().startsWith("#"));
+    return first === void 0 || /^[\t ]*[^: \t][^:\r\n]*:/.test(first) ? text.length : 0;
+  }
+  let end = match.index + match[0].length;
+  const blank = /^[\t ]*\r?\n/;
+  while (true) {
+    const line = blank.exec(text.slice(end));
+    if (!line) break;
+    end += line[0].length;
+  }
+  return end;
+}
+function bodyText(text) {
+  return text.slice(bodyStart(text));
+}
+function bodyParagraphs(text) {
+  const start = bodyStart(text);
+  return paragraphs(text.slice(start)).map((p) => ({ ...p, from: p.from + start, bodyTo: p.bodyTo + start, to: p.to + start }));
+}
+
 // src/area-history.ts
 function areaRange(text, area) {
   if (area.paragraphFrom !== void 0 && area.paragraphTo !== void 0 && area.paragraphFrom >= 0 && area.paragraphTo >= area.paragraphFrom && area.paragraphTo <= text.length) return { from: area.paragraphFrom, to: area.paragraphTo };
@@ -610,6 +638,12 @@ function areaRange(text, area) {
 }
 function mapAreaRange(newer, older, range) {
   if (range.from < 0 || range.to < range.from || range.to > newer.length) throw Error("Invalid area range");
+  const start = bodyStart(newer), oldStart = bodyStart(older);
+  if (range.from < start) return { reason: "Frontmatter is excluded from area revisions." };
+  const result = mapBodyRange(newer.slice(start), older.slice(oldStart), { from: range.from - start, to: range.to - start });
+  return result.range ? { range: { from: result.range.from + oldStart, to: result.range.to + oldStart } } : result;
+}
+function mapBodyRange(newer, older, range) {
   const edits = changes(newer, older, true);
   for (const c of edits) {
     const crossesStart = c.oldFrom < range.from && c.oldTo > range.from && newer.slice(c.oldFrom, range.from).trim() !== "";
@@ -717,7 +751,7 @@ var AreaHistory = class {
       this.cursor++;
       if (!keepReading()) return this.selected;
       if (this.deletedTextOrigin) {
-        const from = revision.content.indexOf(this.deletedTextOrigin);
+        const start = bodyStart(revision.content), from = revision.content.indexOf(this.deletedTextOrigin, start);
         if (from < 0) continue;
         if (from !== revision.content.lastIndexOf(this.deletedTextOrigin)) {
           this.finished = true;
@@ -745,7 +779,7 @@ var AreaHistory = class {
         this.stopReason = mapped.reason;
         return this.selected;
       }
-      if (mapped.range.to > revision.content.length) {
+      if (mapped.range.from < bodyStart(revision.content) || mapped.range.to > revision.content.length) {
         this.finished = true;
         this.stopReason = "The saved restoration boundary is invalid. Use full-note history to compare it.";
         return this.selected;
@@ -779,6 +813,11 @@ function sameDeletions(a = [], b = []) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 function trackDeletions(base, before, after, previous = [], record = true) {
+  const oldStart = bodyStart(before), start = bodyStart(after);
+  const result = trackBodyDeletions(bodyText(base), before.slice(oldStart), after.slice(start), previous.filter((mark) => mark.from >= oldStart).map((mark) => ({ ...mark, from: mark.from - oldStart })), record);
+  return { ...result, marks: result.marks.map((mark) => ({ ...mark, from: mark.from + start })) };
+}
+function trackBodyDeletions(base, before, after, previous = [], record = true) {
   if (before === after) return { marks: previous, recorded: false };
   const edits = changes(before, after), additions = record ? changes(base, before).filter((c) => c.added) : [];
   const absorbed = /* @__PURE__ */ new Set(), fresh = [];
@@ -1197,7 +1236,7 @@ var import_view = require("@codemirror/view");
 function historyReviewAreas(base, current, saved = []) {
   let areas = reviewAreas(base, current);
   for (const anchor of saved) {
-    if (anchor.from < 0 || anchor.to < anchor.from || anchor.to > current.length) continue;
+    if (anchor.from < bodyStart(current) || anchor.to < anchor.from || anchor.to > current.length) continue;
     areas = areas.filter((area) => {
       if (area.historyId) return true;
       const range = { from: area.paragraphFrom ?? area.from, to: area.paragraphTo ?? area.to };
@@ -1208,8 +1247,9 @@ function historyReviewAreas(base, current, saved = []) {
   return areas.sort((a, b) => a.from - b.from || a.oldFrom - b.oldFrom);
 }
 function deletionReviewAreas(base, current, saved, marks) {
-  const areas = historyReviewAreas(base, current, saved), blocks = paragraphs(current), tracked = [];
+  const areas = historyReviewAreas(base, current, saved), blocks = bodyParagraphs(current), tracked = [];
   for (const mark of marks) {
+    if (mark.from < bodyStart(current)) continue;
     let area = areas.find((a) => mark.block ? a.from === mark.from && a.to === mark.from && a.removed === mark.text : a.paragraphFrom !== void 0 && a.paragraphFrom <= mark.from && a.paragraphTo >= mark.from);
     if (!area) {
       const paragraph = mark.block ? void 0 : blocks.find((p) => p.from <= mark.from && mark.from <= p.bodyTo);
@@ -1223,6 +1263,19 @@ function deletionReviewAreas(base, current, saved, marks) {
   return { areas, tracked: tracked.map(({ mark, area }) => ({ mark, areaIndex: areas.indexOf(area) })) };
 }
 function reviewAreas(base, current) {
+  const oldStart = bodyStart(base), start = bodyStart(current);
+  return reviewBodyAreas(base.slice(oldStart), current.slice(start)).map((area) => ({
+    ...area,
+    from: area.from + start,
+    to: area.to + start,
+    oldFrom: area.oldFrom + oldStart,
+    oldTo: area.oldTo + oldStart,
+    anchor: area.anchor + start,
+    ...area.paragraphFrom !== void 0 ? { paragraphFrom: area.paragraphFrom + start, paragraphTo: area.paragraphTo + start } : {},
+    ...area.oldParagraphFrom !== void 0 ? { oldParagraphFrom: area.oldParagraphFrom + oldStart, oldParagraphTo: area.oldParagraphTo + oldStart } : {}
+  }));
+}
+function reviewBodyAreas(base, current) {
   const old = paragraphs(base), now = paragraphs(current), pending = [];
   const currentMeta = (p) => ({ paragraphFrom: p.from, paragraphTo: p.bodyTo });
   function paired(a, b, index) {
@@ -1580,7 +1633,7 @@ function reviewExtension(host) {
       if (area.from === area.to) mapped.range.to = mapped.range.from;
       return [{ ...area, ...mapped.range }];
     }) : saved;
-    const review = enabled && base !== void 0 && text.length + base.length <= 15e4 ? deletionReviewAreas(base, text, currentSaved, deletions) : { areas: [], tracked: [] };
+    const review = enabled && base !== void 0 && bodyText(text).length + bodyText(base).length <= 15e4 ? deletionReviewAreas(base, text, currentSaved, deletions) : { areas: [], tracked: [] };
     const areas = unchanged ? previous.areas : review.areas;
     const raw = unchanged ? previous.raw : areas.flatMap((area, areaIndex) => changes(area.removed, area.added, true).map((c) => ({ ...c, from: c.from + area.from, to: c.to + area.from, oldFrom: c.oldFrom + area.oldFrom, oldTo: c.oldTo + area.oldFrom, areaIndex })));
     const requestedArea = requested === null ? void 0 : previous?.areas[requested];
@@ -1687,6 +1740,7 @@ function reviewExtension(host) {
     exit = () => this.hide();
     keydown = (event) => {
       const state = this.view.state.field(field);
+      if (event.isTrusted && !state.preview && state.path && (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey || ["Backspace", "Delete", "Enter"].includes(event.key))) host.prepareUserEdit?.(state.path, state.text);
       if (event.key === "Escape" && state.hovered !== null) {
         event.preventDefault();
         event.stopPropagation();
@@ -1697,12 +1751,13 @@ function reviewExtension(host) {
       if (state.preview && (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey || ["Backspace", "Delete", "Enter", "Tab"].includes(event.key)) && !event.target?.closest?.("button")) this.edit(event);
     };
     edit = (event) => {
-      if (this.view.state.field(field).preview) {
+      const state = this.view.state.field(field);
+      if (state.preview) {
         event.preventDefault();
         event.stopPropagation();
         this.cancel();
         this.show(null);
-      }
+      } else if (event.isTrusted && state.path) host.prepareUserEdit?.(state.path, state.text);
     };
     destroy() {
       this.cancel();
@@ -1719,10 +1774,11 @@ function reviewExtension(host) {
     update(update) {
       const file = update.state.field(import_obsidian.editorInfoField, false)?.file;
       if (update.docChanged && file) {
-        if (!host.archive.get(file.path)) void host.capture(file.path, update.startState.doc.toString()).catch(() => {
+        const creating = host.isCreating?.(file.path);
+        if (!creating && !host.archive.get(file.path)) void host.capture(file.path, update.startState.doc.toString()).catch(() => {
         });
         const review = update.state.field(field);
-        if (review.capturedDeletion) void host.capture(file.path, update.startState.doc.toString(), "before-deletion").catch(() => {
+        if (!creating && review.capturedDeletion) void host.capture(file.path, update.startState.doc.toString(), "before-deletion").catch(() => {
         });
         host.schedule(file.path, update.state.doc.toString(), review.deletions);
       }
@@ -1840,6 +1896,7 @@ var TrackChanges = class extends import_obsidian2.Plugin {
   lastNotice = 0;
   stopped = false;
   reviewMutation;
+  creations = /* @__PURE__ */ new Map();
   startupTimer;
   startup;
   changingDirectory = false;
@@ -1897,7 +1954,15 @@ var TrackChanges = class extends import_obsidian2.Plugin {
       if (file instanceof import_obsidian2.TFile && file.extension === "md") void this.captureDisk(file);
     }));
     this.registerEvent(this.app.vault.on("create", (file) => {
-      if (file instanceof import_obsidian2.TFile && file.extension === "md") void this.captureDisk(file);
+      if (file instanceof import_obsidian2.TFile && file.extension === "md") this.beginCreation(file);
+    }));
+    const templateEvents = this.app.workspace;
+    this.registerEvent(templateEvents.on("templater:new-note-from-template", (payload) => {
+      const event = payload;
+      if (event?.file && this.isCreating(event.file.path)) void this.finishCreation(event.file.path, event.content).catch((e) => this.report(e));
+    }));
+    this.registerEvent(templateEvents.on("templater:all-templates-executed", () => {
+      for (const notePath of this.creations.keys()) if (!this.templaterPending(notePath)) this.armCreation(notePath);
     }));
     this.registerEvent(this.app.workspace.on("file-open", (file) => {
       if (file?.extension === "md") void this.captureDisk(file);
@@ -1958,6 +2023,10 @@ var TrackChanges = class extends import_obsidian2.Plugin {
       if (this.stopped || file.path !== notePath) return;
       const editor = this.editorFor(notePath);
       const live = editor?.getValue();
+      if (this.isCreating(notePath)) {
+        this.deferCreation(notePath, live ?? content);
+        return;
+      }
       if (live !== void 0 && live !== content) {
         this.schedule(notePath, live);
         return;
@@ -1969,6 +2038,10 @@ var TrackChanges = class extends import_obsidian2.Plugin {
   }
   schedule(notePath, content, deletions) {
     if (!this.ready) return;
+    if (this.isCreating(notePath)) {
+      this.deferCreation(notePath, content);
+      return;
+    }
     const old = this.pending.get(notePath);
     this.pending.set(notePath, { content, first: old?.first ?? Date.now(), last: Date.now(), deletions: deletions ?? (old?.content === content ? old.deletions : void 0) });
   }
@@ -1989,6 +2062,56 @@ var TrackChanges = class extends import_obsidian2.Plugin {
   async flushAll() {
     for (const p of [...this.pending.keys()]) await this.flushPath(p);
     await this.archive.idle();
+  }
+  isCreating(notePath) {
+    return this.creations.has(notePath);
+  }
+  beginCreation(file) {
+    this.creations.set(file.path, { file, started: Date.now() });
+    this.armCreation(file.path);
+  }
+  templaterPending(notePath) {
+    return !!this.app.plugins?.plugins?.["templater-obsidian"]?.templater?.files_with_pending_templates?.has(notePath);
+  }
+  deferCreation(notePath, content) {
+    const entry = this.creations.get(notePath);
+    if (entry) {
+      entry.content = content;
+      this.armCreation(notePath);
+    }
+  }
+  armCreation(notePath) {
+    const entry = this.creations.get(notePath);
+    if (!entry) return;
+    window.clearTimeout(entry.timer);
+    const delay = this.templaterPending(notePath) ? 300 : Math.min(1e3, Math.max(0, entry.started + 5e3 - Date.now()));
+    entry.timer = window.setTimeout(() => {
+      if (this.stopped) return;
+      if (this.templaterPending(notePath)) {
+        this.armCreation(notePath);
+        return;
+      }
+      void this.finishCreation(notePath).catch((e) => this.report(e));
+    }, delay);
+  }
+  async finishCreation(notePath, initialText) {
+    const entry = this.creations.get(notePath);
+    if (!entry) return;
+    window.clearTimeout(entry.timer);
+    this.creations.delete(notePath);
+    try {
+      const content = initialText ?? entry.frozen ?? this.editorFor(notePath)?.getValue() ?? entry.content ?? await this.app.vault.read(entry.file);
+      entry.frozen = content;
+      await this.capture(notePath, content, "creation-baseline", { baseline: content, deletions: [] });
+    } catch (error) {
+      entry.started = Date.now();
+      this.creations.set(notePath, entry);
+      if (!this.stopped) this.armCreation(notePath);
+      throw error;
+    }
+  }
+  prepareUserEdit(notePath, before) {
+    if (this.isCreating(notePath)) void this.finishCreation(notePath, before).catch((e) => this.report(e));
   }
   updateSettings(patch) {
     const task = this.settingsQueue.then(async () => {
@@ -2032,6 +2155,11 @@ var TrackChanges = class extends import_obsidian2.Plugin {
   async seed() {
     for (const file of this.app.vault.getMarkdownFiles()) {
       if (this.stopped) return;
+      if (this.isCreating(file.path)) continue;
+      if (!this.archive.get(file.path) && (this.templaterPending(file.path) || Date.now() - (file.stat?.ctime ?? 0) < 5e3)) {
+        this.beginCreation(file);
+        continue;
+      }
       if (!this.archive.get(file.path)) await this.captureDisk(file);
       else {
         const content = await this.app.vault.read(file);
@@ -2079,6 +2207,14 @@ var TrackChanges = class extends import_obsidian2.Plugin {
   }
   async renamePath(oldPath, newPath) {
     try {
+      const creation = this.creations.get(oldPath);
+      if (creation) {
+        window.clearTimeout(creation.timer);
+        this.creations.delete(oldPath);
+        this.creations.set(newPath, creation);
+        this.armCreation(newPath);
+        return;
+      }
       await this.flushPath(oldPath);
       const old = this.archive.get(oldPath);
       if (old) await this.capture(newPath, old.content, "rename", { docId: old.docId, oldPath });
@@ -2092,6 +2228,12 @@ var TrackChanges = class extends import_obsidian2.Plugin {
   }
   async markDeleted(notePath) {
     try {
+      const creation = this.creations.get(notePath);
+      if (creation) {
+        window.clearTimeout(creation.timer);
+        this.creations.delete(notePath);
+        if (creation.content !== void 0) await this.capture(notePath, creation.content, "creation-baseline", { baseline: creation.content });
+      }
       await this.flushPath(notePath);
       const old = this.archive.get(notePath);
       if (old) await this.capture(notePath, old.content, "delete", { docId: old.docId, deleted: true });
@@ -2201,8 +2343,12 @@ var TrackChanges = class extends import_obsidian2.Plugin {
   onunload() {
     this.stopped = true;
     window.clearTimeout(this.startupTimer);
+    for (const entry of this.creations.values()) window.clearTimeout(entry.timer);
     if (this.archive) {
-      const finished = (this.startup ?? Promise.resolve()).then(() => this.flushAll()).catch((e) => this.report(e));
+      const finished = (this.startup ?? Promise.resolve()).then(async () => {
+        for (const notePath of [...this.creations.keys()]) await this.finishCreation(notePath);
+        await this.flushAll();
+      }).catch((e) => this.report(e));
       handoffs.set(this.archive.root, finished);
     }
   }
@@ -2364,7 +2510,7 @@ var ReviewView = class extends import_obsidian2.ItemView {
     const index = names.indexOf(name), previous = names[index + 1] ? await p.archive.load(r.docId, names[index + 1]) : void 0;
     if (this.selectionName !== name) return;
     root.createEl("p", { text: previous ? "Changes from the preceding saved revision:" : "First saved version:", cls: "tc-caption" });
-    showDiff(root, previous?.content ?? "", r.content, p.settings.redDeletions);
+    showDiff(root, bodyText(previous?.content ?? ""), bodyText(r.content), p.settings.redDeletions);
   }
 };
 var NameModal = class extends import_obsidian2.Modal {

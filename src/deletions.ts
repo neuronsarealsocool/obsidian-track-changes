@@ -1,11 +1,17 @@
 import {changes} from './changes';
 import {paragraphs} from './paragraphs';
+import {bodyStart,bodyText} from './note-content';
 
 /** Deleted text which was added after the original comparison version. */
 export interface DeletionMark {from:number;text:string;block?:boolean;originText?:string}
 export function sameDeletions(a:DeletionMark[]=[],b:DeletionMark[]=[]){return JSON.stringify(a)===JSON.stringify(b);}
 
 export function trackDeletions(base:string,before:string,after:string,previous:DeletionMark[]=[],record=true){
+  const oldStart=bodyStart(before),start=bodyStart(after);
+  const result=trackBodyDeletions(bodyText(base),before.slice(oldStart),after.slice(start),previous.filter(mark=>mark.from>=oldStart).map(mark=>({...mark,from:mark.from-oldStart})),record);
+  return {...result,marks:result.marks.map(mark=>({...mark,from:mark.from+start}))};
+}
+function trackBodyDeletions(base:string,before:string,after:string,previous:DeletionMark[]=[],record=true){
   if(before===after)return {marks:previous,recorded:false};
   const edits=changes(before,after),additions=record?changes(base,before).filter(c=>c.added):[];
   const absorbed=new Set<DeletionMark>(),fresh:DeletionMark[]=[];

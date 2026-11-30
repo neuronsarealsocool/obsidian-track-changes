@@ -51,6 +51,27 @@
   const waitFor=async(predicate,label)=>{const until=Date.now()+5000;while(!predicate()&&Date.now()<until)await new Promise(r=>setTimeout(r,25));assert(!!predicate(),label);};
   let cm;
   try{
+    const template='---\nstatus: draft\n---\n\n# Template heading\n\nTemplate starting paragraph.';
+    const templatePath='creation-template-fixture.md',fakeFile={path:templatePath,extension:'md'},priorApp=instance.app,priorEditorFor=instance.editorFor,pendingTemplates=new Set([templatePath]);let creationText='';
+    instance.app={...priorApp,plugins:{plugins:{'templater-obsidian':{templater:{files_with_pending_templates:pendingTemplates}}}}};
+    instance.editorFor=notePath=>notePath===templatePath?{getValue:()=>creationText}:priorEditorFor(notePath);
+    let templateView;
+    try{
+      instance.beginCreation(fakeFile);creationText=template;instance.schedule(templatePath,template);
+      await new Promise(r=>setTimeout(r,1100));
+      assert(instance.isCreating(templatePath)&&!instance.archive.get(templatePath),'A pending automatic template is allowed to finish before establishing the initial comparison');
+      pendingTemplates.clear();await instance.finishCreation(templatePath);
+      assert(instance.archive.get(templatePath).baseline===template&&instance.archive.get(templatePath).content===template,'The complete initial template and frontmatter are preserved as the starting snapshot');
+      templateView=new View({state:State.create({doc:template,extensions:[editorInfoField.init(()=>({file:{path:templatePath}})),instance.extension()]}),parent:mount});
+      assert(!mount.querySelector('.tc-addition,.tc-deletion,.tc-inline-review'),'Text supplied by the initial template is not shown as a changed area');
+      const metadataOnly=template.replace('status: draft','status: changed\nextra: value');templateView.dispatch({changes:{from:0,to:templateView.state.doc.length,insert:metadataOnly}});
+      assert(!mount.querySelector('.tc-addition,.tc-deletion,.tc-inline-review'),'Editing only frontmatter creates no inline change marks or revision boxes');
+      const word=metadataOnly.indexOf('starting');templateView.dispatch({changes:{from:word,to:word+'starting '.length}});
+      assert(mount.querySelector('.tc-deletion')?.textContent.includes('starting')&&!Array.from(mount.querySelectorAll('.tc-deletion')).some(el=>el.textContent.includes('status:')),'Later changes to template body text are tracked while frontmatter remains excluded');
+      await instance.flushAll();assert(instance.archive.get(templatePath).content.includes('extra: value'),'Full-note history retains current frontmatter for recovery');
+      const userPath='creation-first-edit-fixture.md';instance.beginCreation({path:userPath,extension:'md'});instance.schedule(userPath,template);instance.prepareUserEdit(userPath,template);instance.schedule(userPath,template+'\n\nReal user text.');await instance.flushAll();
+      assert(instance.archive.get(userPath).baseline===template&&instance.archive.get(userPath).content.endsWith('Real user text.'),'The first real user edit is not swallowed into the initial template baseline');
+    }finally{templateView?.destroy();instance.app=priorApp;instance.editorFor=priorEditorFor;}
     const deletionBase='An original sentence.',withLaterWords='An original sentence with extra words.';
     await instance.capture('later-deletion-fixture.md',deletionBase);await instance.capture('later-deletion-fixture.md',withLaterWords);
     await instance.setRedDeletions(true);
