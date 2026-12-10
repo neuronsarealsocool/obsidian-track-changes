@@ -1973,10 +1973,7 @@ var TrackChanges = class extends import_obsidian2.Plugin {
     this.addCommand({ id: "checkpoint", name: "Save a named checkpoint", editorCallback: (editor, view) => {
       if (view.file) new NameModal(this.app, "Name this checkpoint", (label) => this.capture(view.file.path, editor.getValue(), "checkpoint", { label })).open();
     } });
-    this.addCommand({ id: "toggle-highlights", name: "Toggle inline revision markers", callback: () => void this.updateSettings({ highlights: !this.settings.highlights }).then(() => {
-      this.refreshEditors();
-      new import_obsidian2.Notice(`Track Changes revision markers ${this.settings.highlights ? "on" : "off"}`);
-    }).catch((error) => new import_obsidian2.Notice(String(error), 9e3)) });
+    this.addCommand({ id: "toggle-highlights", name: "Toggle all changes (clean view for printing)", callback: () => void this.updateMarkerSetting(!this.settings.highlights).then(() => new import_obsidian2.Notice(this.settings.highlights ? "Change markings shown." : "Changes hidden for printing. History recording continues.")).catch((error) => new import_obsidian2.Notice(String(error), 9e3)) });
     this.addCommand({ id: "toggle-red-deletions", name: "Toggle red for deletions", callback: () => void this.setRedDeletions(!this.settings.redDeletions).then(() => new import_obsidian2.Notice(`Red deletions ${this.settings.redDeletions ? "on" : "off"}`)).catch((error) => new import_obsidian2.Notice(String(error), 9e3)) });
     const status = this.addStatusBarItem();
     status.setText("Track Changes: loading");
@@ -2651,7 +2648,7 @@ var TrackSettings = class extends import_obsidian2.PluginSettingTab {
     root.empty();
     root.createEl("h2", { text: "Track Changes" });
     root.createEl("p", { text: "History has no age, revision-count, or size limit. It grows until storage is full. Back up this archive separately; history is not an off-device backup. Only Markdown notes are tracked, beginning when this plugin is enabled. Changes made while Obsidian is closed can only be recorded as the next observed version." });
-    new import_obsidian2.Setting(root).setName("Inline revision markers and history boxes").setDesc("Highlight added text in green, show struck-through old text, and browse revisions when hovering a changed area.").addToggle((t) => t.setValue(p.settings.highlights).onChange(async (value) => {
+    new import_obsidian2.Setting(root).setName("Inline revision markers and history boxes").setDesc("Show green additions, struck-through old text, and area revisions. Use \u201CToggle all changes (clean view for printing)\u201D in the command palette to hide or show all markings across open notes. History recording continues while hidden.").addToggle((t) => t.setValue(p.settings.highlights).onChange(async (value) => {
       try {
         await p.updateMarkerSetting(value);
       } catch (error) {

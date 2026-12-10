@@ -40,6 +40,7 @@ For a manual installation, create `.obsidian/plugins/track-changes/` inside your
 4. Use **Save a named checkpoint** before rewriting a section. Checkpoints remain in the revision list even if the text did not change.
 5. Open **Track Changes: Browse revision history** from the command palette or the history ribbon icon for the complete revision browser. Select a revision to inspect its diff. **Recover as copy** creates a separate note; **Restore this version** saves the present text before replacing it.
 6. Select **Browse all notes** to find a deleted note and recover a copy.
+7. Before printing or exporting the final document, run **Track Changes: Toggle all changes (clean view for printing)** from the command palette. This hides green additions, struck-through deletions, revision markers, and hover boxes across open notes, and cancels any historical preview so you see the current text. Run the same command again to restore the markings. History continues recording while hidden; the note text and saved revisions remain intact. The visibility preference is saved across restarts.
 
 Revision markers are editor decorations: they are never inserted into your Markdown or included in copies of its text. Reading view and published notes show the actual document text. Toggle **Inline revision markers and history boxes** in settings to hide or show both.
 

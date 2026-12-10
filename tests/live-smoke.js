@@ -244,8 +244,13 @@
     action(0,'previous');await waitFor(()=>previewText()===earlierArea,'Reopening the editor retains access to versions replaced by Use this revision');
     action(0,'cancel-preview');
     cm.dispatch({changes:{from:0,to:cm.state.doc.length,insert:edited}});await instance.flushAll();
-    instance.settings.highlights=false;cm.dispatch({});assert(cards().length===0,'Disabling highlights hides review boxes');
-    instance.settings.highlights=true;cm.dispatch({});assert(cards().length===0&&!!marker(0),'Re-enabling highlights keeps boxes hidden until hover');
+    assert(app.commands.commands['track-changes:toggle-highlights']?.name==='Track Changes: Toggle all changes (clean view for printing)','The command palette exposes the clean view for printing');
+    action(0,'previous');await waitFor(()=>!!areaPreview(),'A historical preview is open before entering the clean view');
+    const beforeClean=instance.archive.get('inline-fixture.md');
+    await instance.updateMarkerSetting(false);cm.dispatch({});
+    assert(!mount.querySelector('.tc-addition,.tc-deletion,.tc-area-target,.tc-area-history-marker,.tc-inline-container,.tc-inplace-preview'),'Clean view hides every change marking, history box, and historical preview');
+    assert(cm.state.doc.toString()===edited&&instance.archive.get('inline-fixture.md')===beforeClean&&savedSettings.highlights===false,'Clean view shows the current final text and preserves the complete archive');
+    await instance.updateMarkerSetting(true);cm.dispatch({});assert(cards().length===0&&!!marker(0)&&savedSettings.highlights===true,'Toggling back restores change markings while history boxes remain hover-only');
     const unchangedBaseline=instance.archive.get('inline-fixture.md').baseline;
     assert(unchangedBaseline===initial,'Browsing and restoring preserve the existing comparison baseline');
     cm.dispatch({changes:{from:0,to:cm.state.doc.length,insert:''}});await instance.flushAll();
