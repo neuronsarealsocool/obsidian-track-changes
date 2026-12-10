@@ -6,7 +6,7 @@ Startup reconciliation catches final synced note contents. The plugin also impor
 
 Version 0.11.1 repairs stale deletion overlays when older phone entries were replayed after a new note's creation baseline. This appends a corrected display snapshot while preserving the actual Markdown and every prior revision. Ambiguous baseline changes or area restorations are left untouched.
 
-Keep a permanent local revision archive and browse the history of individual changed paragraphs. Old text appears struck through; current text keeps its normal appearance without addition underlines. Deletions are neutral by default, with optional red styling. Hover over changed text to reveal **This area's revisions**. Previous / Next revision preview older and newer text in the same area of the note. Choose Use this revision to keep a displayed version.
+Keep a permanent local revision archive and browse the history of individual changed paragraphs. Added text has a green highlight without an underline; old text appears struck through. Deletions are neutral by default, with optional red styling. Hover over changed text to reveal **This area's revisions**. Previous / Next revision preview older and newer text in the same area of the note. Choose Use this revision to keep a displayed version.
 
 ## Features
 
@@ -35,8 +35,8 @@ For a manual installation, create `.obsidian/plugins/track-changes/` inside your
 ## Use
 
 1. Enable the plugin. It records a first comparison version of each Markdown note as it scans the vault. It cannot reconstruct edits made before it was installed.
-2. Edit a note normally in Source mode or Live Preview. Old text appears struck through, and current text appears normally. Hover either the struck-through text or changed current text to open **This area's revisions**. The box stays open while you move onto its buttons and closes shortly after you move away from both the text and the box. Moving the text cursor into a change does not open it.
-3. Select **Previous revision / Next revision** to temporarily replace that area's on-screen text with a historical version. The current document, autosaves, and archive stay unchanged while browsing. Strikethrough shows current text that differs from the selected version; selected revision text appears normally. To apply the displayed version, choose **Use this revision**. **Cancel preview**, Escape, moving away, or Next back to Current text restores the current display. Other paragraphs remain unchanged.
+2. Edit a note normally in Source mode or Live Preview. Added text has a green highlight, and old text appears struck through. Hover either the struck-through text or changed current text to open **This area's revisions**. The box stays open while you move onto its buttons and closes shortly after you move away from both the text and the box. Moving the text cursor into a change does not open it.
+3. Select **Previous revision / Next revision** to temporarily replace that area's on-screen text with a historical version. The current document, autosaves, and archive stay unchanged while browsing. Strikethrough shows current text removed in the selected version; text added in the selected revision has a green highlight. To apply the displayed version, choose **Use this revision**. **Cancel preview**, Escape, moving away, or Next back to Current text restores the current display. Other paragraphs remain unchanged.
 4. Use **Save a named checkpoint** before rewriting a section. Checkpoints remain in the revision list even if the text did not change.
 5. Open **Track Changes: Browse revision history** from the command palette or the history ribbon icon for the complete revision browser. Select a revision to inspect its diff. **Recover as copy** creates a separate note; **Restore this version** saves the present text before replacing it.
 6. Select **Browse all notes** to find a deleted note and recover a copy.
@@ -47,7 +47,7 @@ YAML frontmatter at the beginning of the note is ignored by the review display, 
 
 For newly created notes, text already supplied by a template is the starting comparison rather than a pending insertion. The plugin waits briefly for automatic creation updates, supports Templater's completion events, and freezes the starting text before the first user typing, deletion, paste, or drop. Subsequent body edits are tracked normally. Existing notes and accepted comparison versions are not reset.
 
-Run **Track Changes: Toggle red for deletions** from the command palette to switch struck-through text between neutral and red styling. The **Red deletions** switch in plugin settings controls the same saved preference. Current text remains uncolored. The option also applies to in-place historical previews and full-note comparisons.
+Run **Track Changes: Toggle red for deletions** from the command palette to switch struck-through text between neutral and red styling. The **Red deletions** switch in plugin settings controls the same saved preference. Added text keeps its green highlight. The option also applies to in-place historical previews and full-note comparisons.
 
 When red deletions are enabled, removed words themselves stay visible in red with a red strikethrough as you delete. The color and strike are applied directly to the deleted-text elements so editor theme rules cannot replace them with gray text. This feedback does not add a separate paragraph marker or alter the saved note text.
 

@@ -2651,7 +2651,7 @@ var TrackSettings = class extends import_obsidian2.PluginSettingTab {
     root.empty();
     root.createEl("h2", { text: "Track Changes" });
     root.createEl("p", { text: "History has no age, revision-count, or size limit. It grows until storage is full. Back up this archive separately; history is not an off-device backup. Only Markdown notes are tracked, beginning when this plugin is enabled. Changes made while Obsidian is closed can only be recorded as the next observed version." });
-    new import_obsidian2.Setting(root).setName("Inline revision markers and history boxes").setDesc("Show struck-through old text and Previous / Next revisions when hovering a changed area.").addToggle((t) => t.setValue(p.settings.highlights).onChange(async (value) => {
+    new import_obsidian2.Setting(root).setName("Inline revision markers and history boxes").setDesc("Highlight added text in green, show struck-through old text, and browse revisions when hovering a changed area.").addToggle((t) => t.setValue(p.settings.highlights).onChange(async (value) => {
       try {
         await p.updateMarkerSetting(value);
       } catch (error) {
@@ -2685,6 +2685,6 @@ var TrackSettings = class extends import_obsidian2.PluginSettingTab {
       }
     }));
     root.createEl("p", { text: `History saved in: ${p.archive?.root ?? "Not initialized"}`, cls: "tc-archive-path" });
-    root.createEl("p", { text: "Old text is struck through to mark changed areas; current text keeps its normal appearance. Hover an area to browse its revisions. Restoring saves the current text first. Deleted notes remain in Browse all notes. Existing comparison baselines and all archived revisions are preserved." });
+    root.createEl("p", { text: "Added text has a green highlight; old text is struck through. Hover an area to browse its revisions. Restoring saves the current text first. Deleted notes remain in Browse all notes. Existing comparison baselines and all archived revisions are preserved." });
   }
 };

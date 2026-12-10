@@ -331,7 +331,7 @@ class TrackSettings extends PluginSettingTab {
   constructor(app:App,readonly plugin:TrackChanges){super(app,plugin);}
   display(){const root=this.containerEl,p=this.plugin;root.empty();root.createEl('h2',{text:'Track Changes'});
     root.createEl('p',{text:'History has no age, revision-count, or size limit. It grows until storage is full. Back up this archive separately; history is not an off-device backup. Only Markdown notes are tracked, beginning when this plugin is enabled. Changes made while Obsidian is closed can only be recorded as the next observed version.'});
-    new Setting(root).setName('Inline revision markers and history boxes').setDesc('Show struck-through old text and Previous / Next revisions when hovering a changed area.').addToggle(t=>t.setValue(p.settings.highlights).onChange(async value=>{try{await p.updateMarkerSetting(value);}catch(error){t.setValue(p.settings.highlights);new Notice(String(error),9000);}}));
+    new Setting(root).setName('Inline revision markers and history boxes').setDesc('Highlight added text in green, show struck-through old text, and browse revisions when hovering a changed area.').addToggle(t=>t.setValue(p.settings.highlights).onChange(async value=>{try{await p.updateMarkerSetting(value);}catch(error){t.setValue(p.settings.highlights);new Notice(String(error),9000);}}));
     new Setting(root).setName('Red deletions').setDesc('Color struck-through text red. Also available as “Track Changes: Toggle red for deletions” in the command palette.').addToggle(t=>t.setValue(p.settings.redDeletions).onChange(async value=>{try{await p.setRedDeletions(value);}catch(error){t.setValue(p.settings.redDeletions);new Notice(String(error),9000);}}));
     let directory=p.settings.archiveDirectory;
     new Setting(root).setName('History folder').setDesc('Enter any writable Windows folder, for example D:\\Backups\\Track Changes or \\\\server\\share\\History. A separate subfolder is used for each vault. Saving copies and verifies existing history, then switches future saves here. The old copy is retained. No reload is needed.').addText(t=>t.setValue(directory).setPlaceholder('D:\\Backups\\Track Changes').onChange(value=>{directory=value;})).addButton(b=>b.setButtonText('Save history here').onClick(async()=>{
@@ -341,6 +341,6 @@ class TrackSettings extends PluginSettingTab {
       finally{b.setDisabled(false);b.setButtonText('Save history here');}
     }));
     root.createEl('p',{text:`History saved in: ${p.archive?.root??'Not initialized'}`,cls:'tc-archive-path'});
-    root.createEl('p',{text:'Old text is struck through to mark changed areas; current text keeps its normal appearance. Hover an area to browse its revisions. Restoring saves the current text first. Deleted notes remain in Browse all notes. Existing comparison baselines and all archived revisions are preserved.'});
+    root.createEl('p',{text:'Added text has a green highlight; old text is struck through. Hover an area to browse its revisions. Restoring saves the current text first. Deleted notes remain in Browse all notes. Existing comparison baselines and all archived revisions are preserved.'});
   }
 }
