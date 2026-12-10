@@ -8,6 +8,7 @@
 .tc-deletion,.tc-diff del {background:none;text-decoration:line-through;color:var(--text-muted);}
 .tc-red-deletions .tc-deletion,.tc-red-deletions .tc-diff del,.tc-deletion-red {color:var(--color-red);background:rgba(var(--color-red-rgb),.13);text-decoration-color:var(--color-red);}
 .tc-deletion {white-space:pre-wrap;user-select:none;}
+.tc-hide-deleted-text .tc-deletion,.tc-diff.tc-hide-deleted-text del {display:none;}
 .tc-area-history-marker {color:var(--text-muted);user-select:none;}
 .tc-history,.tc-note-list {display:flex;flex-direction:column;gap:var(--size-4-1);max-height:320px;overflow-y:auto;margin-top:var(--size-4-2);}
 .tc-history button,.tc-note-list button {text-align:left;white-space:normal;height:auto;min-height:30px;justify-content:flex-start;}

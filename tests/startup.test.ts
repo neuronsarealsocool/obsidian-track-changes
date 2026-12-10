@@ -62,7 +62,7 @@ test('unloading during archive initialization waits for initialization without r
   assert.equal(f.instance.ready,false);assert.equal(f.counts().refreshed,0);
 });
 
-test('palette commands independently persist green additions, red deletions and the clean view for printing',async()=>{
+test('palette commands independently persist deletion visibility, colors and the clean view for printing',async()=>{
   const f=fixture();await f.start();const command=f.commands.get('toggle-red-deletions');
   assert.equal(command.name,'Toggle red for deletions');assert.equal(f.instance.settings.redDeletions,false);
   command.callback();await f.instance.settingsQueue;
@@ -79,6 +79,13 @@ test('palette commands independently persist green additions, red deletions and 
   assert.equal(f.instance.settings.highlights,true);assert.equal(f.saved().highlights,true);assert.equal(f.instance.settings.greenAdditions,false);
   green.callback();await f.instance.settingsQueue;
   assert.equal(f.instance.settings.greenAdditions,true);assert.equal(f.saved().greenAdditions,true);
+  const deleted=f.commands.get('toggle-deleted-text');assert.equal(deleted.name,'Toggle deleted text');assert.equal(f.instance.settings.showDeletedText,true);
+  deleted.callback();await f.instance.settingsQueue;
+  assert.equal(f.instance.settings.showDeletedText,false);assert.equal(f.saved().showDeletedText,false);assert.equal(f.instance.settings.greenAdditions,true);assert.equal(f.instance.settings.highlights,true);assert.equal(f.instance.settings.redDeletions,false);
+  clean.callback();await f.instance.settingsQueue;clean.callback();await f.instance.settingsQueue;
+  assert.equal(f.instance.settings.showDeletedText,false);assert.equal(f.instance.settings.greenAdditions,true);
+  deleted.callback();await f.instance.settingsQueue;
+  assert.equal(f.instance.settings.showDeletedText,true);assert.equal(f.saved().showDeletedText,true);
 });
 
 test('concurrent appearance and folder settings updates preserve both values',async()=>{
