@@ -10,7 +10,7 @@ import {DeletionMark,sameDeletions,trackDeletions} from './deletions';
 import {bodyText} from './note-content';
 
 interface ReviewHost {
-  settings:{highlights:boolean;redDeletions?:boolean};
+  settings:{highlights:boolean;redDeletions?:boolean;greenAdditions?:boolean};
   archive:{get:(path:string)=>{baseline:string;docId:string;content:string;areaAnchors?:SavedArea[];deletions?:DeletionMark[]}|undefined;list:AreaHistorySource['list'];load:AreaHistorySource['load']};
   capture:(path:string,text:string,kind?:string)=>Promise<unknown>;
   schedule:(path:string,text:string,deletions?:DeletionMark[])=>void;
@@ -108,7 +108,7 @@ class ReviewBox extends WidgetType {
 }
 
 interface AreaChange extends Change {areaIndex:number}
-interface ReviewState {decorations:DecorationSet;text:string;base?:string;path?:string;docId?:string;enabled:boolean;red:boolean;saved?:SavedArea[];recordedDeletions?:DeletionMark[];deletions:DeletionMark[];capturedDeletion:boolean;hovered:number|null;areas:ReviewArea[];raw:AreaChange[];preview:InPlacePreview|null}
+interface ReviewState {decorations:DecorationSet;text:string;base?:string;path?:string;docId?:string;enabled:boolean;red:boolean;green:boolean;saved?:SavedArea[];recordedDeletions?:DeletionMark[];deletions:DeletionMark[];capturedDeletion:boolean;hovered:number|null;areas:ReviewArea[];raw:AreaChange[];preview:InPlacePreview|null}
 export function reviewExtension(host:ReviewHost){
   const reveal=StateEffect.define<number|null>();
   const previewEffect=StateEffect.define<InPlacePreview|null>();
@@ -117,7 +117,7 @@ export function reviewExtension(host:ReviewHost){
   const reopen=(view:EditorView,range:TextRange)=>{const index=view.state.field(field).areas.findIndex(area=>area.historyId&&area.paragraphFrom===range.from&&area.paragraphTo===range.to);if(index>=0)view.dispatch({effects:reveal.of(index)});};
   function build(state:EditorState,previous?:ReviewState,requested:number|null=null,requestedPreview:InPlacePreview|null=null,liveDeletions?:DeletionMark[],capturedDeletion=false):ReviewState{
     const path=state.field(editorInfoField,false)?.file?.path,record=path?host.archive.get(path):undefined,base=record?.baseline,saved=record?.areaAnchors;
-    const text=state.doc.toString(),enabled=host.settings.highlights,red=!!host.settings.redDeletions;
+    const text=state.doc.toString(),enabled=host.settings.highlights,red=!!host.settings.redDeletions,green=host.settings.greenAdditions!==false;
     const recordedDeletions=record?.deletions;
     const deletions=liveDeletions??(previous&&previous.text===text&&previous.path===path&&previous.docId===record?.docId&&previous.base===base&&previous.recordedDeletions===recordedDeletions?previous.deletions:record&&record.content!==text?trackDeletions(base??record.content,record.content,text,recordedDeletions).marks:recordedDeletions??[]);
     const unchanged=previous&&previous.text===text&&previous.base===base&&previous.path===path&&previous.docId===record?.docId&&previous.enabled===enabled&&previous.red===red&&previous.saved===saved&&sameDeletions(previous.deletions,deletions);
@@ -129,7 +129,7 @@ export function reviewExtension(host:ReviewHost){
     const refreshedIndex=requestedArea&&previous?.text===text&&previous.base===base&&previous.path===path?areas.findIndex(area=>requestedArea.historyId?area.historyId===requestedArea.historyId:area.from===requestedArea.from&&area.to===requestedArea.to&&area.removed===requestedArea.removed):-1;
     const hovered=requested!==null&&areas[requested]&&unchanged?requested:refreshedIndex>=0?refreshedIndex:null;
     const preview=unchanged&&hovered!==null&&requestedPreview?.index===hovered&&requestedPreview.path===path&&requestedPreview.original===text&&requestedPreview.base===base&&requestedPreview.range.from>=0&&requestedPreview.range.to<=text.length&&requestedPreview.range.to>=requestedPreview.range.from?requestedPreview:null;
-    if(unchanged&&previous.hovered===hovered&&samePreview(previous.preview,preview))return previous;
+    if(unchanged&&previous.hovered===hovered&&samePreview(previous.preview,preview))return previous.green===green?previous:{...previous,green};
     const ranges:Range<Decoration>[]=[];
     if(path&&base!==undefined&&areas.length){
       areas.forEach((area,index)=>{
@@ -155,7 +155,7 @@ export function reviewExtension(host:ReviewHost){
       }
       if(hovered!==null){const area=areas[hovered],anchor=area.from<area.to?areaRange(text,area).to:area.anchor;ranges.push(Decoration.widget({widget:new ReviewBox(host,path,base,text,area,hovered,areas.length,setPreview,reopen),block:true,side:1}).range(state.doc.lineAt(anchor).to));}
     }
-    return {decorations:Decoration.set(ranges,true),text,base,path,docId:record?.docId,enabled,red,saved,recordedDeletions,deletions,capturedDeletion,hovered,areas,raw,preview};
+    return {decorations:Decoration.set(ranges,true),text,base,path,docId:record?.docId,enabled,red,green,saved,recordedDeletions,deletions,capturedDeletion,hovered,areas,raw,preview};
   }
   const field=StateField.define<ReviewState>({create:state=>build(state),update:(value,tr)=>{
     let hovered=value.hovered,preview=value.preview;for(const effect of tr.effects){if(effect.is(reveal))hovered=effect.value;if(effect.is(previewEffect))preview=effect.value;}
@@ -166,7 +166,7 @@ export function reviewExtension(host:ReviewHost){
       const tracking=trackDeletions(value.base??value.text,value.text,tr.state.doc.toString(),previous,!mutation);deletions=tracking.marks;captured=tracking.recorded;
     }
     return build(tr.state,value,hovered,preview,deletions,captured);
-  },provide:f=>[EditorView.decorations.from(f,value=>value.decorations),EditorView.editorAttributes.from(f,value=>({class:value.red?'tc-red-deletions':''}))]});
+  },provide:f=>[EditorView.decorations.from(f,value=>value.decorations),EditorView.editorAttributes.from(f,value=>({class:[value.red?'tc-red-deletions':'',value.green?'':'tc-no-green-additions'].filter(Boolean).join(' ')}))]});
   // Block widgets must be provided directly by a state field. Capture events
   // stay in a view plugin so rebuilding decorations never performs async work.
   const capture=ViewPlugin.fromClass(class {

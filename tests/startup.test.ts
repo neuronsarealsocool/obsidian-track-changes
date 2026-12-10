@@ -62,18 +62,23 @@ test('unloading during archive initialization waits for initialization without r
   assert.equal(f.instance.ready,false);assert.equal(f.counts().refreshed,0);
 });
 
-test('palette commands independently persist red deletions and the clean view for printing',async()=>{
+test('palette commands independently persist green additions, red deletions and the clean view for printing',async()=>{
   const f=fixture();await f.start();const command=f.commands.get('toggle-red-deletions');
   assert.equal(command.name,'Toggle red for deletions');assert.equal(f.instance.settings.redDeletions,false);
   command.callback();await f.instance.settingsQueue;
   assert.equal(f.instance.settings.redDeletions,true);assert.equal(f.saved().redDeletions,true);assert.equal(f.instance.settings.highlights,true);
   command.callback();await f.instance.settingsQueue;
   assert.equal(f.instance.settings.redDeletions,false);assert.equal(f.saved().redDeletions,false);
+  const green=f.commands.get('toggle-green-additions');assert.equal(green.name,'Toggle green for additions');assert.equal(f.instance.settings.greenAdditions,true);
+  green.callback();await f.instance.settingsQueue;
+  assert.equal(f.instance.settings.greenAdditions,false);assert.equal(f.saved().greenAdditions,false);assert.equal(f.instance.settings.highlights,true);assert.equal(f.instance.settings.redDeletions,false);
   const clean=f.commands.get('toggle-highlights');assert.equal(clean.name,'Toggle all changes (clean view for printing)');
   clean.callback();await f.instance.settingsQueue;
   assert.equal(f.instance.settings.highlights,false);assert.equal(f.saved().highlights,false);assert.equal(f.instance.settings.redDeletions,false);
   clean.callback();await f.instance.settingsQueue;
-  assert.equal(f.instance.settings.highlights,true);assert.equal(f.saved().highlights,true);
+  assert.equal(f.instance.settings.highlights,true);assert.equal(f.saved().highlights,true);assert.equal(f.instance.settings.greenAdditions,false);
+  green.callback();await f.instance.settingsQueue;
+  assert.equal(f.instance.settings.greenAdditions,true);assert.equal(f.saved().greenAdditions,true);
 });
 
 test('concurrent appearance and folder settings updates preserve both values',async()=>{

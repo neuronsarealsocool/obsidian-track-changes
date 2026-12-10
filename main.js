@@ -1650,7 +1650,7 @@ function reviewExtension(host) {
   };
   function build(state, previous, requested = null, requestedPreview = null, liveDeletions, capturedDeletion = false) {
     const path3 = state.field(import_obsidian.editorInfoField, false)?.file?.path, record = path3 ? host.archive.get(path3) : void 0, base = record?.baseline, saved = record?.areaAnchors;
-    const text = state.doc.toString(), enabled = host.settings.highlights, red = !!host.settings.redDeletions;
+    const text = state.doc.toString(), enabled = host.settings.highlights, red = !!host.settings.redDeletions, green = host.settings.greenAdditions !== false;
     const recordedDeletions = record?.deletions;
     const deletions = liveDeletions ?? (previous && previous.text === text && previous.path === path3 && previous.docId === record?.docId && previous.base === base && previous.recordedDeletions === recordedDeletions ? previous.deletions : record && record.content !== text ? trackDeletions(base ?? record.content, record.content, text, recordedDeletions).marks : recordedDeletions ?? []);
     const unchanged = previous && previous.text === text && previous.base === base && previous.path === path3 && previous.docId === record?.docId && previous.enabled === enabled && previous.red === red && previous.saved === saved && sameDeletions(previous.deletions, deletions);
@@ -1667,7 +1667,7 @@ function reviewExtension(host) {
     const refreshedIndex = requestedArea && previous?.text === text && previous.base === base && previous.path === path3 ? areas.findIndex((area) => requestedArea.historyId ? area.historyId === requestedArea.historyId : area.from === requestedArea.from && area.to === requestedArea.to && area.removed === requestedArea.removed) : -1;
     const hovered = requested !== null && areas[requested] && unchanged ? requested : refreshedIndex >= 0 ? refreshedIndex : null;
     const preview = unchanged && hovered !== null && requestedPreview?.index === hovered && requestedPreview.path === path3 && requestedPreview.original === text && requestedPreview.base === base && requestedPreview.range.from >= 0 && requestedPreview.range.to <= text.length && requestedPreview.range.to >= requestedPreview.range.from ? requestedPreview : null;
-    if (unchanged && previous.hovered === hovered && samePreview(previous.preview, preview)) return previous;
+    if (unchanged && previous.hovered === hovered && samePreview(previous.preview, preview)) return previous.green === green ? previous : { ...previous, green };
     const ranges = [];
     if (path3 && base !== void 0 && areas.length) {
       areas.forEach((area, index) => {
@@ -1696,7 +1696,7 @@ function reviewExtension(host) {
         ranges.push(import_view.Decoration.widget({ widget: new ReviewBox(host, path3, base, text, area, hovered, areas.length, setPreview, reopen), block: true, side: 1 }).range(state.doc.lineAt(anchor).to));
       }
     }
-    return { decorations: import_view.Decoration.set(ranges, true), text, base, path: path3, docId: record?.docId, enabled, red, saved, recordedDeletions, deletions, capturedDeletion, hovered, areas, raw, preview };
+    return { decorations: import_view.Decoration.set(ranges, true), text, base, path: path3, docId: record?.docId, enabled, red, green, saved, recordedDeletions, deletions, capturedDeletion, hovered, areas, raw, preview };
   }
   const field = import_state.StateField.define({ create: (state) => build(state), update: (value, tr) => {
     let hovered = value.hovered, preview = value.preview;
@@ -1713,7 +1713,7 @@ function reviewExtension(host) {
       captured = tracking.recorded;
     }
     return build(tr.state, value, hovered, preview, deletions, captured);
-  }, provide: (f) => [import_view.EditorView.decorations.from(f, (value) => value.decorations), import_view.EditorView.editorAttributes.from(f, (value) => ({ class: value.red ? "tc-red-deletions" : "" }))] });
+  }, provide: (f) => [import_view.EditorView.decorations.from(f, (value) => value.decorations), import_view.EditorView.editorAttributes.from(f, (value) => ({ class: [value.red ? "tc-red-deletions" : "", value.green ? "" : "tc-no-green-additions"].filter(Boolean).join(" ") }))] });
   const capture = import_view.ViewPlugin.fromClass(class {
     constructor(view) {
       this.view = view;
@@ -1943,7 +1943,7 @@ var VIEW = "track-changes-review";
 var handoffKey = Symbol.for("obsidian-track-changes.archive-handoffs");
 var handoffs = globalThis[handoffKey] ??= /* @__PURE__ */ new Map();
 var TrackChanges = class extends import_obsidian2.Plugin {
-  settings = { archiveDirectory: import_node_path2.default.join(import_node_os.default.homedir(), "Obsidian Track Changes History"), highlights: true, redDeletions: false, saveDelayMs: 800 };
+  settings = { archiveDirectory: import_node_path2.default.join(import_node_os.default.homedir(), "Obsidian Track Changes History"), highlights: true, redDeletions: false, greenAdditions: true, saveDelayMs: 800 };
   archive;
   ready = false;
   pending = /* @__PURE__ */ new Map();
@@ -1975,6 +1975,7 @@ var TrackChanges = class extends import_obsidian2.Plugin {
     } });
     this.addCommand({ id: "toggle-highlights", name: "Toggle all changes (clean view for printing)", callback: () => void this.updateMarkerSetting(!this.settings.highlights).then(() => new import_obsidian2.Notice(this.settings.highlights ? "Change markings shown." : "Changes hidden for printing. History recording continues.")).catch((error) => new import_obsidian2.Notice(String(error), 9e3)) });
     this.addCommand({ id: "toggle-red-deletions", name: "Toggle red for deletions", callback: () => void this.setRedDeletions(!this.settings.redDeletions).then(() => new import_obsidian2.Notice(`Red deletions ${this.settings.redDeletions ? "on" : "off"}`)).catch((error) => new import_obsidian2.Notice(String(error), 9e3)) });
+    this.addCommand({ id: "toggle-green-additions", name: "Toggle green for additions", callback: () => void this.setGreenAdditions(!this.settings.greenAdditions).then(() => new import_obsidian2.Notice(`Green additions ${this.settings.greenAdditions ? "on" : "off"}`)).catch((error) => new import_obsidian2.Notice(String(error), 9e3)) });
     const status = this.addStatusBarItem();
     status.setText("Track Changes: loading");
     this.app.workspace.onLayoutReady(() => {
@@ -2177,6 +2178,11 @@ var TrackChanges = class extends import_obsidian2.Plugin {
   }
   async setRedDeletions(value) {
     await this.updateSettings({ redDeletions: value });
+    this.refreshEditors();
+    this.refreshViews();
+  }
+  async setGreenAdditions(value) {
+    await this.updateSettings({ greenAdditions: value });
     this.refreshEditors();
     this.refreshViews();
   }
@@ -2445,8 +2451,8 @@ function button(parent, text, action, primary = false) {
   });
   return b;
 }
-function showDiff(parent, before, after, red = false) {
-  const el = parent.createDiv({ cls: "tc-diff" });
+function showDiff(parent, before, after, red = false, green = true) {
+  const el = parent.createDiv({ cls: green ? "tc-diff" : "tc-diff tc-no-green-additions" });
   const parts = before.length + after.length > 4e5 ? void 0 : diffWordsWithSpace(before, after, { timeout: 200 });
   if (!parts) {
     el.createEl("p", { text: "Large revision: complete text shown below. Recover as copy to compare in an editor." });
@@ -2594,7 +2600,7 @@ var ReviewView = class extends import_obsidian2.ItemView {
     const index = names.indexOf(name), previous = names[index + 1] ? await p.archive.load(r.docId, names[index + 1]) : void 0;
     if (this.selectionName !== name) return;
     root.createEl("p", { text: previous ? "Changes from the preceding saved revision:" : "First saved version:", cls: "tc-caption" });
-    showDiff(root, bodyText(previous?.content ?? ""), bodyText(r.content), p.settings.redDeletions);
+    showDiff(root, bodyText(previous?.content ?? ""), bodyText(r.content), p.settings.redDeletions, p.settings.greenAdditions);
   }
 };
 var NameModal = class extends import_obsidian2.Modal {
@@ -2648,11 +2654,19 @@ var TrackSettings = class extends import_obsidian2.PluginSettingTab {
     root.empty();
     root.createEl("h2", { text: "Track Changes" });
     root.createEl("p", { text: "History has no age, revision-count, or size limit. It grows until storage is full. Back up this archive separately; history is not an off-device backup. Only Markdown notes are tracked, beginning when this plugin is enabled. Changes made while Obsidian is closed can only be recorded as the next observed version." });
-    new import_obsidian2.Setting(root).setName("Inline revision markers and history boxes").setDesc("Show green additions, struck-through old text, and area revisions. Use \u201CToggle all changes (clean view for printing)\u201D in the command palette to hide or show all markings across open notes. History recording continues while hidden.").addToggle((t) => t.setValue(p.settings.highlights).onChange(async (value) => {
+    new import_obsidian2.Setting(root).setName("Inline revision markers and history boxes").setDesc("Show additions, struck-through old text, and area revisions. Use \u201CToggle all changes (clean view for printing)\u201D in the command palette to hide or show all markings across open notes. History recording continues while hidden.").addToggle((t) => t.setValue(p.settings.highlights).onChange(async (value) => {
       try {
         await p.updateMarkerSetting(value);
       } catch (error) {
         t.setValue(p.settings.highlights);
+        new import_obsidian2.Notice(String(error), 9e3);
+      }
+    }));
+    new import_obsidian2.Setting(root).setName("Green additions").setDesc("Highlight added text in green. Also available as \u201CTrack Changes: Toggle green for additions\u201D in the command palette. Turning it off keeps deletions and revision controls visible.").addToggle((t) => t.setValue(p.settings.greenAdditions).onChange(async (value) => {
+      try {
+        await p.setGreenAdditions(value);
+      } catch (error) {
+        t.setValue(p.settings.greenAdditions);
         new import_obsidian2.Notice(String(error), 9e3);
       }
     }));
@@ -2682,6 +2696,6 @@ var TrackSettings = class extends import_obsidian2.PluginSettingTab {
       }
     }));
     root.createEl("p", { text: `History saved in: ${p.archive?.root ?? "Not initialized"}`, cls: "tc-archive-path" });
-    root.createEl("p", { text: "Added text has a green highlight; old text is struck through. Hover an area to browse its revisions. Restoring saves the current text first. Deleted notes remain in Browse all notes. Existing comparison baselines and all archived revisions are preserved." });
+    root.createEl("p", { text: "Added text can be highlighted in green; old text is struck through. Hover an area to browse its revisions. Restoring saves the current text first. Deleted notes remain in Browse all notes. Existing comparison baselines and all archived revisions are preserved." });
   }
 };

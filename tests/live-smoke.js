@@ -151,6 +151,10 @@
     const redMarker=mount.querySelector('.tc-deletion');
     assert(getComputedStyle(redMarker).color!==neutralColor&&getComputedStyle(redMarker).backgroundColor!=='rgba(0, 0, 0, 0)'&&getComputedStyle(redMarker).textDecorationLine.includes('line-through'),'Red deletion mode colors struck-through text red');
     assert(getComputedStyle(mount.querySelector('.tc-addition')).backgroundColor===greenFill&&savedSettings.redDeletions===true,'Red deletion mode persists while additions retain their green highlight');
+    assert(app.commands.commands['track-changes:toggle-green-additions']?.name==='Track Changes: Toggle green for additions','The command palette exposes a separate green additions toggle');
+    const redBeforeGreen=getComputedStyle(redMarker).color;await instance.setGreenAdditions(false);cm.dispatch({});
+    assert(getComputedStyle(mount.querySelector('.tc-addition')).backgroundColor==='rgba(0, 0, 0, 0)'&&getComputedStyle(mount.querySelector('.tc-deletion')).color===redBeforeGreen&&instance.settings.highlights&&savedSettings.greenAdditions===false,'Hiding green preserves deletion styling, revision targets and the saved visibility preference');
+    await instance.setGreenAdditions(true);cm.dispatch({});
     const redColor=getComputedStyle(redMarker).color,redStrike=getComputedStyle(redMarker).textDecorationColor;
     const competingTheme=document.createElement('style');competingTheme.textContent='.tc-color-conflict .cm-editor .cm-content .tc-deletion {color:var(--text-muted);text-decoration-line:none;text-decoration-color:var(--text-muted);}';mount.appendChild(competingTheme);mount.classList.add('tc-color-conflict');
     assert(getComputedStyle(redMarker).color===redColor&&getComputedStyle(redMarker).textDecorationColor===redStrike&&getComputedStyle(redMarker).textDecorationLine.includes('line-through'),'Deleted words retain red text and a red strikethrough under conflicting theme styles');
@@ -193,6 +197,10 @@
     const removed=areaPreview().querySelector('.tc-preview-deletion'),added=areaPreview().querySelector('.tc-preview-addition');
     assert(removed?.textContent==='revised'&&added?.textContent.includes('earlier'),'Current text is marked removed and selected historical text is marked added');
     assert(getComputedStyle(removed).backgroundColor==='rgba(0, 0, 0, 0)'&&getComputedStyle(added).backgroundColor===greenFill&&getComputedStyle(removed).textDecorationLine.includes('line-through')&&getComputedStyle(added).textDecorationLine==='none','In-place revisions highlight selected added text in green and retain the deletion color preference');
+    const selectedPreview=areaPreview();await instance.setGreenAdditions(false);cm.dispatch({});
+    assert(areaPreview()===selectedPreview&&previewText()===earlierArea&&getComputedStyle(added).backgroundColor==='rgba(0, 0, 0, 0)'&&cards().length===1,'The green toggle leaves the selected historical revision and hover controls open');
+    await instance.setGreenAdditions(true);cm.dispatch({});
+    assert(areaPreview()===selectedPreview&&getComputedStyle(added).backgroundColor===greenFill,'Green can be restored without restarting the current revision preview');
     assert(previewText()===earlierArea&&cm.contentDOM.contains(areaPreview()),'Highlighted multiline revision text is displayed in the note itself');
     assert(cm.state.doc.toString()===edited&&cm.state.selection.main.head===selectionBeforeBrowsing&&cards()[0].dataset.changeIndex==='0','Browsing an area revision neither edits the note nor jumps to another area');
     assert(!cards()[0].querySelector('[data-action="accept"],[data-action="reject"]'),'Historical previews do not expose Accept or Reject actions');
@@ -247,10 +255,12 @@
     assert(app.commands.commands['track-changes:toggle-highlights']?.name==='Track Changes: Toggle all changes (clean view for printing)','The command palette exposes the clean view for printing');
     action(0,'previous');await waitFor(()=>!!areaPreview(),'A historical preview is open before entering the clean view');
     const beforeClean=instance.archive.get('inline-fixture.md');
-    await instance.updateMarkerSetting(false);cm.dispatch({});
+    await instance.setGreenAdditions(false);cm.dispatch({});await instance.updateMarkerSetting(false);cm.dispatch({});
     assert(!mount.querySelector('.tc-addition,.tc-deletion,.tc-area-target,.tc-area-history-marker,.tc-inline-container,.tc-inplace-preview'),'Clean view hides every change marking, history box, and historical preview');
     assert(cm.state.doc.toString()===edited&&instance.archive.get('inline-fixture.md')===beforeClean&&savedSettings.highlights===false,'Clean view shows the current final text and preserves the complete archive');
     await instance.updateMarkerSetting(true);cm.dispatch({});assert(cards().length===0&&!!marker(0)&&savedSettings.highlights===true,'Toggling back restores change markings while history boxes remain hover-only');
+    assert(instance.settings.greenAdditions===false&&getComputedStyle(mount.querySelector('.tc-addition')).backgroundColor==='rgba(0, 0, 0, 0)','The all-changes toggle retains the independent green preference');
+    await instance.setGreenAdditions(true);cm.dispatch({});
     const unchangedBaseline=instance.archive.get('inline-fixture.md').baseline;
     assert(unchangedBaseline===initial,'Browsing and restoring preserve the existing comparison baseline');
     cm.dispatch({changes:{from:0,to:cm.state.doc.length,insert:''}});await instance.flushAll();

@@ -22,10 +22,10 @@ const VIEW='track-changes-review';
 // module reloads so the next instance scans only after the old writer finishes.
 const handoffKey=Symbol.for('obsidian-track-changes.archive-handoffs');
 const handoffs:Map<string,Promise<unknown>>=(globalThis as any)[handoffKey]??=((new Map<string,Promise<unknown>>()));
-interface Settings {archiveDirectory:string;archiveSubfolder?:string;highlights:boolean;redDeletions:boolean;saveDelayMs:number}
+interface Settings {archiveDirectory:string;archiveSubfolder?:string;highlights:boolean;redDeletions:boolean;greenAdditions:boolean;saveDelayMs:number}
 interface Pending {content:string;first:number;last:number;deletions?:DeletionMark[]}
 export default class TrackChanges extends Plugin {
-  settings:Settings={archiveDirectory:path.join(os.homedir(),'Obsidian Track Changes History'),highlights:true,redDeletions:false,saveDelayMs:800};
+  settings:Settings={archiveDirectory:path.join(os.homedir(),'Obsidian Track Changes History'),highlights:true,redDeletions:false,greenAdditions:true,saveDelayMs:800};
   archive!:Archive; ready=false; pending=new Map<string,Pending>();lastError='';private lastNotice=0;private stopped=false;
   reviewMutation?:{path:string;range?:TextRange};
   private creations=new Map<string,{file:TFile;started:number;timer?:number;content?:string;frozen?:string}>();
@@ -48,6 +48,7 @@ export default class TrackChanges extends Plugin {
     this.addCommand({id:'checkpoint',name:'Save a named checkpoint',editorCallback:(editor,view)=>{if(view.file)new NameModal(this.app,'Name this checkpoint',label=>this.capture(view.file!.path,editor.getValue(),'checkpoint',{label})).open();}});
     this.addCommand({id:'toggle-highlights',name:'Toggle all changes (clean view for printing)',callback:()=>void this.updateMarkerSetting(!this.settings.highlights).then(()=>new Notice(this.settings.highlights?'Change markings shown.':'Changes hidden for printing. History recording continues.')).catch(error=>new Notice(String(error),9000))});
     this.addCommand({id:'toggle-red-deletions',name:'Toggle red for deletions',callback:()=>void this.setRedDeletions(!this.settings.redDeletions).then(()=>new Notice(`Red deletions ${this.settings.redDeletions?'on':'off'}`)).catch(error=>new Notice(String(error),9000))});
+    this.addCommand({id:'toggle-green-additions',name:'Toggle green for additions',callback:()=>void this.setGreenAdditions(!this.settings.greenAdditions).then(()=>new Notice(`Green additions ${this.settings.greenAdditions?'on':'off'}`)).catch(error=>new Notice(String(error),9000))});
     const status=this.addStatusBarItem();status.setText('Track Changes: loading');
     // Restored sidebar leaves may still be DeferredViews during startup.
     // Let Obsidian finish its layout before scanning an existing archive.
@@ -120,6 +121,9 @@ export default class TrackChanges extends Plugin {
   }
   async setRedDeletions(value:boolean){
     await this.updateSettings({redDeletions:value});this.refreshEditors();this.refreshViews();
+  }
+  async setGreenAdditions(value:boolean){
+    await this.updateSettings({greenAdditions:value});this.refreshEditors();this.refreshViews();
   }
   async updateMarkerSetting(value:boolean){await this.updateSettings({highlights:value});this.refreshEditors();}
   async changeHistoryDirectory(value:string){
@@ -251,8 +255,8 @@ export default class TrackChanges extends Plugin {
 }
 
 function button(parent:HTMLElement,text:string,action:()=>unknown,primary=false){const b=parent.createEl('button',{text,cls:primary?'mod-cta':''});b.addEventListener('click',()=>{b.disabled=true;Promise.resolve().then(action).catch(e=>new Notice(String(e),9000)).finally(()=>b.disabled=false);});return b;}
-function showDiff(parent:HTMLElement,before:string,after:string,red=false){
-  const el=parent.createDiv({cls:'tc-diff'});
+function showDiff(parent:HTMLElement,before:string,after:string,red=false,green=true){
+  const el=parent.createDiv({cls:green?'tc-diff':'tc-diff tc-no-green-additions'});
   const parts=before.length+after.length>400000?undefined:diffWordsWithSpace(before,after,{timeout:200});
   if(!parts){el.createEl('p',{text:'Large revision: complete text shown below. Recover as copy to compare in an editor.'});el.createEl('pre',{text:after});return;}
   for(const part of parts){const element=el.createEl(part.added?'ins':part.removed?'del':'span',{text:part.value});if(part.removed)styleDeletion(element,red);}
@@ -314,7 +318,7 @@ class ReviewView extends ItemView {
     const index=names.indexOf(name),previous=names[index+1]?await p.archive.load(r.docId,names[index+1]):undefined;
     if(this.selectionName!==name)return;
     root.createEl('p',{text:previous?'Changes from the preceding saved revision:':'First saved version:',cls:'tc-caption'});
-    showDiff(root,bodyText(previous?.content??''),bodyText(r.content),p.settings.redDeletions);
+    showDiff(root,bodyText(previous?.content??''),bodyText(r.content),p.settings.redDeletions,p.settings.greenAdditions);
   }
 }
 class NameModal extends Modal {
@@ -331,7 +335,8 @@ class TrackSettings extends PluginSettingTab {
   constructor(app:App,readonly plugin:TrackChanges){super(app,plugin);}
   display(){const root=this.containerEl,p=this.plugin;root.empty();root.createEl('h2',{text:'Track Changes'});
     root.createEl('p',{text:'History has no age, revision-count, or size limit. It grows until storage is full. Back up this archive separately; history is not an off-device backup. Only Markdown notes are tracked, beginning when this plugin is enabled. Changes made while Obsidian is closed can only be recorded as the next observed version.'});
-    new Setting(root).setName('Inline revision markers and history boxes').setDesc('Show green additions, struck-through old text, and area revisions. Use “Toggle all changes (clean view for printing)” in the command palette to hide or show all markings across open notes. History recording continues while hidden.').addToggle(t=>t.setValue(p.settings.highlights).onChange(async value=>{try{await p.updateMarkerSetting(value);}catch(error){t.setValue(p.settings.highlights);new Notice(String(error),9000);}}));
+    new Setting(root).setName('Inline revision markers and history boxes').setDesc('Show additions, struck-through old text, and area revisions. Use “Toggle all changes (clean view for printing)” in the command palette to hide or show all markings across open notes. History recording continues while hidden.').addToggle(t=>t.setValue(p.settings.highlights).onChange(async value=>{try{await p.updateMarkerSetting(value);}catch(error){t.setValue(p.settings.highlights);new Notice(String(error),9000);}}));
+    new Setting(root).setName('Green additions').setDesc('Highlight added text in green. Also available as “Track Changes: Toggle green for additions” in the command palette. Turning it off keeps deletions and revision controls visible.').addToggle(t=>t.setValue(p.settings.greenAdditions).onChange(async value=>{try{await p.setGreenAdditions(value);}catch(error){t.setValue(p.settings.greenAdditions);new Notice(String(error),9000);}}));
     new Setting(root).setName('Red deletions').setDesc('Color struck-through text red. Also available as “Track Changes: Toggle red for deletions” in the command palette.').addToggle(t=>t.setValue(p.settings.redDeletions).onChange(async value=>{try{await p.setRedDeletions(value);}catch(error){t.setValue(p.settings.redDeletions);new Notice(String(error),9000);}}));
     let directory=p.settings.archiveDirectory;
     new Setting(root).setName('History folder').setDesc('Enter any writable Windows folder, for example D:\\Backups\\Track Changes or \\\\server\\share\\History. A separate subfolder is used for each vault. Saving copies and verifies existing history, then switches future saves here. The old copy is retained. No reload is needed.').addText(t=>t.setValue(directory).setPlaceholder('D:\\Backups\\Track Changes').onChange(value=>{directory=value;})).addButton(b=>b.setButtonText('Save history here').onClick(async()=>{
@@ -341,6 +346,6 @@ class TrackSettings extends PluginSettingTab {
       finally{b.setDisabled(false);b.setButtonText('Save history here');}
     }));
     root.createEl('p',{text:`History saved in: ${p.archive?.root??'Not initialized'}`,cls:'tc-archive-path'});
-    root.createEl('p',{text:'Added text has a green highlight; old text is struck through. Hover an area to browse its revisions. Restoring saves the current text first. Deleted notes remain in Browse all notes. Existing comparison baselines and all archived revisions are preserved.'});
+    root.createEl('p',{text:'Added text can be highlighted in green; old text is struck through. Hover an area to browse its revisions. Restoring saves the current text first. Deleted notes remain in Browse all notes. Existing comparison baselines and all archived revisions are preserved.'});
   }
 }
